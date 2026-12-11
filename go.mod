@@ -23,7 +23,7 @@ require (
 	github.com/thatisuday/commando v1.0.4
 	github.com/tus/tusd/v2 v2.10.4
 	github.com/yuin/goldmark v1.8.7
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0
