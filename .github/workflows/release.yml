@@ -233,7 +233,7 @@ jobs:
           chmod +x "dist/videocms_linux_${{ matrix.arch }}"
 
       - name: Upload release binary
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-binary-${{ matrix.arch }}
           path: dist/videocms_linux_${{ matrix.arch }}
@@ -274,7 +274,7 @@ jobs:
           touch "/tmp/digests/$digest"
 
       - name: Upload image digest
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-digest-${{ matrix.arch }}
           path: /tmp/digests/*
