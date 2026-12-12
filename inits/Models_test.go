@@ -1,7 +1,10 @@
 package inits
 
 import (
+	"ch/kirari04/videocms/config"
 	"ch/kirari04/videocms/models"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -308,5 +311,85 @@ func TestMigrateModelsBackfillsNullStorageCacheVersions(t *testing.T) {
 	}
 	if nullVersions != 0 {
 		t.Fatalf("null storage cache versions = %d, want 0", nullVersions)
+	}
+}
+
+func TestSecureBootstrapAndAPIKeyUpgrade(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "database.sqlite")
+	db, err := OpenDatabase(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, _ := db.DB()
+	defer conn.Close()
+	if err := MigrateModels(db); err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	if err := db.Model(&models.User{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatal("unexpected bootstrap user", err)
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		info, err := os.Stat(path + suffix)
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatalf("unexpected permissions for database%s (%v, %v)", suffix, info, err)
+		}
+	}
+	const raw = "ak_legacy-key"
+	if err := db.Create(&models.ApiKey{Key: raw}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := MigrateModels(db); err != nil {
+			t.Fatal(err)
+		}
+		var key models.ApiKey
+		if err := db.First(&key).Error; err != nil || key.Key != models.ApiKeyDigest(raw) {
+			t.Fatal("non-idempotent key upgrade", err)
+		}
+	}
+}
+
+func TestUpgradePreservesExistingPermissions(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cfg := config.Config{FolderVideoQualitysPriv: "videos/qualitys", FolderVideoUploadsPriv: "videos/uploads", StorageScratchDir: "videos/scratch"}
+	paths := []string{"database", "logs", "videos", cfg.FolderVideoQualitysPriv, cfg.FolderVideoUploadsPriv, cfg.StorageScratchDir}
+	for _, path := range paths {
+		if err := os.Mkdir(path, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const database = "database/database.sqlite"
+	if err := os.WriteFile(database, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	before := map[string]os.FileMode{}
+	for _, path := range append(paths, database) {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[path] = info.Mode()
+	}
+	for range 2 {
+		if err := EnsureFolders(cfg); err != nil {
+			t.Fatal(err)
+		}
+		db, err := OpenDatabase(database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := MigrateModels(db); err != nil {
+			t.Fatal(err)
+		}
+		conn, _ := db.DB()
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for path, mode := range before {
+			if info, err := os.Stat(path); err != nil || mode != info.Mode() {
+				t.Fatalf("changed permissions on %s: %v, %v", path, info, err)
+			}
+		}
 	}
 }

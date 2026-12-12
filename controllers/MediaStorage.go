@@ -88,7 +88,7 @@ func (h *Handlers) serveMediaObject(c echo.Context, storeID string, key storage.
 	if object.Info.ContentType != "" {
 		c.Response().Header().Set("Content-Type", object.Info.ContentType)
 	}
-	if object.Info.CacheControl != "" {
+	if object.Info.CacheControl != "" && c.Response().Header().Get("Cache-Control") == "" {
 		c.Response().Header().Set("Cache-Control", object.Info.CacheControl)
 	}
 	if delivery.CacheStatus != "" {

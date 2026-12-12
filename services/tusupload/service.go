@@ -130,7 +130,7 @@ func (s *Service) ensureHandler() error {
 	}
 
 	storageDir := filepath.Join(s.Config().FolderVideoUploadsPriv, "tus")
-	if err := os.MkdirAll(storageDir, 0775); err != nil {
+	if err := os.MkdirAll(storageDir, 0700); err != nil {
 		return err
 	}
 
@@ -212,6 +212,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	uploadID, valid := uploadIDFromPath(r.URL.Path)
+	if !valid {
+		http.Error(w, "invalid upload path", http.StatusBadRequest)
+		return
+	}
 	var expiresAt *time.Time
 	if r.Method != http.MethodOptions {
 		ctx, status, message := s.authenticatedContext(r)
@@ -221,7 +226,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		r = r.WithContext(ctx)
 
-		if uploadID := uploadIDFromPath(r.URL.Path); uploadID != "" {
+		if uploadID != "" {
 			session, status, message := s.authorizeUploadResource(ctx, uploadID)
 			if status != 0 {
 				http.Error(w, message, status)
@@ -244,7 +249,7 @@ func (s *Service) authenticatedContext(r *http.Request) (context.Context, int, s
 	if token := r.Header.Get(FolderShareHeader); token != "" {
 		return s.sharedUploadContext(r, token)
 	}
-	bearer := r.Header.Get("Authorization")
+	bearer := auth.Authorization(r)
 	if bearer == "" {
 		return r.Context(), http.StatusForbidden, "No JWT Token"
 	}
@@ -273,7 +278,7 @@ func (s *Service) authenticatedContext(r *http.Request) (context.Context, int, s
 		})
 
 		ctx := context.WithValue(r.Context(), userIDContextKey, apiKey.UserID)
-		ctx = context.WithValue(ctx, adminContextKey, apiKey.User.Admin)
+		ctx = context.WithValue(ctx, adminContextKey, false)
 		ctx = context.WithValue(ctx, apiKeyIDContextKey, apiKey.ID)
 		return ctx, 0, ""
 	}
@@ -295,20 +300,13 @@ func userIDFromContext(ctx context.Context) (uint, bool) {
 	return userID, ok
 }
 
-func uploadIDFromPath(path string) string {
-	trimmed := strings.TrimPrefix(path, strings.TrimSuffix(BasePath, "/"))
-	trimmed = strings.Trim(trimmed, "/")
-	if trimmed == "" {
-		return ""
+func uploadIDFromPath(path string) (string, bool) {
+	if path == BasePath || path == strings.TrimSuffix(BasePath, "/") {
+		return "", true
 	}
-	parts := strings.Split(trimmed, "/")
-	if len(parts) == 0 || parts[0] == "" || parts[0] == "sessions" {
-		return ""
-	}
-	if len(parts) > 1 && parts[1] == "finalize" {
-		return ""
-	}
-	return parts[0]
+	id, ok := strings.CutPrefix(path, BasePath)
+	parsed, err := uuid.Parse(id)
+	return id, ok && err == nil && parsed.String() == id
 }
 
 func (s *Service) authorizeUploadResource(ctx context.Context, tusID string) (*models.UploadSession, int, string) {
@@ -423,15 +421,6 @@ func (s *Service) preUploadCreate(hook tusd.HookEvent) (tusd.HTTPResponse, tusd.
 	if kind == models.UploadKindFinal {
 		quotaBytes = 0
 	}
-	if quotaBytes > 0 {
-		if status, err := s.checkStorageQuota(userID, quotaBytes, ""); err != nil {
-			return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, tusd.NewError("ERR_QUOTA_EXCEEDED", err.Error(), status)
-		}
-	}
-	if status, err := s.enforceActiveSessionLimit(userID, clientUploadUUID); err != nil {
-		return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, tusd.NewError("ERR_UPLOAD_SESSION_LIMIT", err.Error(), status)
-	}
-
 	tusID := uuid.NewString()
 	expiresAt := time.Now().Add(retentionPeriod)
 	session := models.UploadSession{
@@ -457,6 +446,14 @@ func (s *Service) preUploadCreate(hook tusd.HookEvent) (tusd.HTTPResponse, tusd.
 
 	createStatus := http.StatusBadRequest
 	if err := db.Transaction(func(tx *gorm.DB) error {
+		if status, err := logic.CheckUploadSessionLimit(tx, userID, clientUploadUUID, cfg.MaxUploadSessions); err != nil {
+			createStatus = status
+			return err
+		}
+		if status, err := logic.CheckStorageQuotaTx(tx, userID, quotaBytes, ""); err != nil {
+			createStatus = status
+			return err
+		}
 		if status, err := logic.ValidateFolderDestination(tx, parentFolderID, userID); err != nil {
 			createStatus = status
 			return err
@@ -549,67 +546,6 @@ func (s *Service) enforceMaxUploadFileSize(userID uint, clientUploadUUID string,
 	if currentGroupSize+uploadSize > cfg.MaxUploadFilesize {
 		return http.StatusRequestEntityTooLarge, fmt.Errorf("maximum upload size exceeded")
 	}
-	return http.StatusOK, nil
-}
-
-func (s *Service) enforceActiveSessionLimit(userID uint, clientUploadUUID string) (int, error) {
-	var user models.User
-	if err := s.db().First(&user, userID).Error; err != nil {
-		return http.StatusInternalServerError, err
-	}
-
-	var activeUploadSessions int64
-	query := s.db().Model(&models.UploadSession{}).
-		Where("user_id = ?", userID).
-		Where("client_upload_uuid <> ?", clientUploadUUID).
-		Where("status IN ?", activeStatuses()).
-		Distinct("client_upload_uuid")
-	if err := query.Count(&activeUploadSessions).Error; err != nil {
-		return http.StatusInternalServerError, err
-	}
-
-	cfg := s.Config()
-	if activeUploadSessions >= cfg.MaxUploadSessions && activeUploadSessions >= user.Settings.UploadSessionsMax {
-		return http.StatusBadRequest, fmt.Errorf("exceeded max upload sessions")
-	}
-	return http.StatusOK, nil
-}
-
-func (s *Service) checkStorageQuota(userID uint, additionalSize int64, excludeClientUploadUUID string) (int, error) {
-	db := s.db()
-	var user models.User
-	if err := db.First(&user, userID).Error; err != nil {
-		return http.StatusInternalServerError, errors.New("failed to fetch user")
-	}
-
-	if user.Storage == 0 {
-		return http.StatusOK, nil
-	}
-
-	var usedStorage int64
-	if err := db.Model(&models.Link{}).
-		Joins("inner join files on files.id = links.file_id").
-		Where("links.user_id = ?", userID).
-		Select("COALESCE(SUM(files.size), 0)").
-		Scan(&usedStorage).Error; err != nil {
-		return http.StatusInternalServerError, errors.New("failed to calculate used storage")
-	}
-
-	var pendingStorage int64
-	query := db.Model(&models.UploadSession{}).
-		Where("user_id = ?", userID).
-		Where("status IN ?", activeStatuses())
-	if excludeClientUploadUUID != "" {
-		query = query.Where("client_upload_uuid != ?", excludeClientUploadUUID)
-	}
-	if err := query.Select("COALESCE(SUM(quota_bytes), 0)").Scan(&pendingStorage).Error; err != nil {
-		return http.StatusInternalServerError, errors.New("failed to calculate pending storage")
-	}
-
-	if usedStorage+pendingStorage+additionalSize > user.Storage {
-		return http.StatusForbidden, fmt.Errorf("storage quota exceeded: %d/%d bytes used", usedStorage+pendingStorage, user.Storage)
-	}
-
 	return http.StatusOK, nil
 }
 

@@ -6,6 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	_ "golang.org/x/image/webp"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"log"
 	"net/http"
@@ -13,6 +17,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -256,9 +261,19 @@ func (s *Service) loadThumbnailLink(linkID uint, userID uint, isAdmin bool) (mod
 }
 
 func (s *Service) convertThumbnailToWebP(inputPath string, outputPath string) error {
-	cmd := exec.Command(
-		"ffmpeg",
-		"-y",
+	file, err := os.Open(inputPath)
+	if err != nil {
+		return err
+	}
+	cfg, format, err := image.DecodeConfig(io.LimitReader(file, maxLinkThumbnailUploadBytes))
+	file.Close()
+	demuxer := map[string]string{"jpeg": "jpeg_pipe", "png": "png_pipe", "webp": "webp_pipe"}[format]
+	if err != nil || demuxer == "" || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 8192 || cfg.Height > 8192 || cfg.Width*cfg.Height > 24000000 {
+		return errors.New("invalid image format or dimensions")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-protocol_whitelist", "file", "-f", demuxer, "-threads", "2", "-y",
 		"-i", inputPath,
 		"-vframes", "1",
 		"-vf", "scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease",

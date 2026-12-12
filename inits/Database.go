@@ -2,6 +2,8 @@ package inits
 
 import (
 	"log"
+	"os"
+	"strings"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -9,6 +11,15 @@ import (
 )
 
 func OpenDatabase(path string) (*gorm.DB, error) {
+	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return nil, err
+		}
+		if err := file.Close(); err != nil {
+			return nil, err
+		}
+	}
 	newDb, err := gorm.Open(sqlite.Open(path), &gorm.Config{
 		Logger:                                   logger.Default.LogMode(logger.Silent),
 		DisableForeignKeyConstraintWhenMigrating: true,

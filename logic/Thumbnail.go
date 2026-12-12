@@ -1,6 +1,7 @@
 package logic
 
 import (
+	"ch/kirari04/videocms/helpers"
 	"ch/kirari04/videocms/storage"
 	"context"
 	"fmt"
@@ -44,8 +45,7 @@ func (s *Service) CreateThumbnailInStoreContext(ctx context.Context, imageCountA
 	imageSingeHeight := int(math.RoundToEven(float64(height/imageCountAxis)/2) * 2)
 	imageFullHeight := imageSingeHeight * imageCountAxis
 
-	ffmpegCommand := fmt.Sprintf("ffmpeg -i %s -vframes 1 ", absInputFile)
-	filterComplex := `-filter_complex "`
+	filterComplex := ""
 
 	// filter complex overlay
 	filterComplexStackPositionX := 0
@@ -81,41 +81,17 @@ func (s *Service) CreateThumbnailInStoreContext(ctx context.Context, imageCountA
 	for i := 0; i < imageCountAxis; i++ {
 		inputs += fmt.Sprintf("[R%d]", i)
 	}
-	filterComplex += fmt.Sprintf(`%svstack=inputs=%d" `, inputs, imageCountAxis)
-
-	ffmpegCommand += filterComplex
+	filterComplex += fmt.Sprintf(`%svstack=inputs=%d`, inputs, imageCountAxis)
 
 	outputPath := filepath.Join(tempOutputFolder, outputFile)
-	ffmpegCommand += fmt.Sprintf("%s -y", outputPath)
-
-	ffmpegCommandSimpleImage := fmt.Sprintf(
-		`ffmpeg -i %s -ss %.2f -vf scale=-1:%d -vframes 1 %s -y`,
-		absInputFile,
-		videoDuration/2,
-		imageFullHeight,
-		outputPath,
-	)
-
-	cmd := exec.CommandContext(ctx,
-		"bash",
-		"-c",
-		ffmpegCommand,
-	)
-
+	args := append(helpers.MediaInputOptions(), "-nostdin", "-y", "-i", absInputFile, "-vframes", "1")
+	cmd := exec.CommandContext(ctx, "ffmpeg", append(args, "-filter_complex", filterComplex, outputPath)...)
 	if err := cmd.Run(); err != nil {
-		log.Printf("Failed during thumbnail conversion: %s", ffmpegCommand)
-
-		// if tiles fail try simple one instead
-		cmd := exec.CommandContext(ctx,
-			"bash",
-			"-c",
-			ffmpegCommandSimpleImage,
-		)
+		cmd = exec.CommandContext(ctx, "ffmpeg", append(args, "-ss", fmt.Sprintf("%.2f", videoDuration/2), "-vf", fmt.Sprintf("scale=-1:%d", imageFullHeight), outputPath)...)
 		if err := cmd.Run(); err != nil {
-			log.Printf("Failed during simple thumbnail conversion: %v : %s", err, ffmpegCommandSimpleImage)
+			log.Printf("thumbnail conversion failed: %v", err)
 			return http.StatusInternalServerError, echo.ErrInternalServerError
 		}
-
 	}
 
 	store, layout, err := s.mediaStorage(storeID)

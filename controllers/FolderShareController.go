@@ -12,6 +12,7 @@ import (
 
 	"ch/kirari04/videocms/auth"
 	"ch/kirari04/videocms/helpers"
+	"ch/kirari04/videocms/middlewares"
 	"ch/kirari04/videocms/models"
 	"ch/kirari04/videocms/sharing"
 	"github.com/google/uuid"
@@ -314,7 +315,8 @@ func (h *Handlers) GetSharedFolder(c echo.Context) error {
 		return c.String(status, err.Error())
 	}
 	for _, file := range *files {
-		base := "/share-videos/" + share.Token + "/" + file.UUID
+		scoped := h.Auth.SharedVideoID(share, file.ID)
+		base := "/share-videos/" + share.Token + "/" + scoped
 		item := sharedFileItem{Name: file.Name, Size: file.Size, Processing: file.Processing, Available: file.Available, PlayURL: base}
 		if h.downloadsEnabled() {
 			item.DownloadURL = base + "/download"
@@ -329,10 +331,6 @@ func (h *Handlers) UnlockFolderShare(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	password := c.FormValue("password")
-	if len(password) > 72 || (share.PasswordHash != "" && bcrypt.CompareHashAndPassword([]byte(share.PasswordHash), []byte(password)) != nil) {
-		return c.String(http.StatusUnauthorized, "Incorrect password")
-	}
 	if share.RequireCaptcha {
 		if !h.shareCaptchaConfigured() {
 			return c.String(http.StatusServiceUnavailable, "CAPTCHA is temporarily unavailable")
@@ -341,6 +339,10 @@ func (h *Handlers) UnlockFolderShare(c echo.Context) error {
 		if err != nil || !valid {
 			return c.String(http.StatusBadRequest, "Complete the CAPTCHA challenge")
 		}
+	}
+	password := c.FormValue("password")
+	if len(password) > 72 || (share.PasswordHash != "" && bcrypt.CompareHashAndPassword([]byte(share.PasswordHash), []byte(password)) != nil) {
+		return c.String(http.StatusUnauthorized, "Incorrect password")
 	}
 	token, expires, err := h.Auth.GenerateFolderShareToken(share)
 	if err != nil {
@@ -393,9 +395,26 @@ func (h *Handlers) SharedVideo(next echo.HandlerFunc) echo.HandlerFunc {
 		if !h.folderShareUnlocked(c, share) {
 			return c.Redirect(http.StatusSeeOther, "/s/"+share.Token)
 		}
-		if err := sharing.ContainsLink(h.Deps.DB, share, c.Param("UUID")); err != nil {
+		// Old bookmarks used a direct UUID. Only redirect after the current
+		// share, visitor and folder membership checks pass. Never use a raw
+		// UUID as a media capability or include it in the new URL.
+		if id, err := uuid.Parse(c.Param("UUID")); err == nil && id.String() == c.Param("UUID") {
+			var link models.Link
+			if err := h.Deps.DB.Where("uuid = ? AND user_id = ?", id.String(), share.UserID).First(&link).Error; err != nil ||
+				sharing.ContainsFolder(h.Deps.DB, share, link.ParentFolderID) != nil {
+				return c.String(http.StatusNotFound, "Video is outside this share")
+			}
+			_, suffix, _ := strings.Cut(c.Path(), ":UUID")
+			target := "/share-videos/" + share.Token + "/" + h.Auth.SharedVideoID(share, link.ID) + suffix
+			c.Response().Header().Set("Referrer-Policy", "no-referrer")
+			c.Response().Header().Set("Cache-Control", "private, no-store")
+			return c.Redirect(http.StatusSeeOther, target)
+		}
+		link, err := h.Auth.ResolveSharedVideo(share, c.Param("UUID"))
+		if err != nil {
 			return c.String(http.StatusNotFound, "Video is outside this share")
 		}
+		middlewares.SetSharedVideo(c, link)
 		c.Set(folderShareContextKey, share)
 		return next(c)
 	}
@@ -419,4 +438,19 @@ func playerBaseURL(c echo.Context, linkUUID string) string {
 		return fmt.Sprintf("/share-videos/%s/%s", share.Token, linkUUID)
 	}
 	return "/v/" + linkUUID
+}
+
+func (h *Handlers) playerThumbnail(c echo.Context, link *models.Link) string {
+	if requestFolderShare(c) != nil {
+		return playerBaseURL(c, link.UUID) + "/thumbnail"
+	}
+	return h.Logic.ResolvedThumbnailURL(*link)
+}
+
+func (h *Handlers) SharedThumbnail(c echo.Context) error {
+	link, err := h.loadPlayerLink(c.Param("UUID"))
+	if err != nil {
+		return echo.ErrNotFound
+	}
+	return h.serveThumbnail(c, link.UUID, h.Logic.ResolvedThumbnailFilename(*link))
 }

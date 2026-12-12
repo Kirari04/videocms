@@ -6,8 +6,11 @@ import (
 	"ch/kirari04/videocms/models"
 	"ch/kirari04/videocms/storage"
 	"errors"
+	"image"
+	"image/png"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -230,4 +233,38 @@ func thumbnailService(db *gorm.DB, privateRoot string, publicRoot string) *Servi
 		RequestGate: app.NewRequestGate(),
 		Storage:     storageService,
 	})
+}
+
+func TestThumbnailChecksContentAndSupportsPathsWithSpaces(t *testing.T) {
+	dir := t.TempDir()
+	input, output := filepath.Join(dir, "input file"), filepath.Join(dir, "output file.webp")
+	svc := &Service{}
+	if err := os.WriteFile(input, []byte("plain text"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.convertThumbnailToWebP(input, output); err == nil {
+		t.Fatal("accepted non-image")
+	}
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("requires ffmpeg")
+	}
+	file, err := os.Create(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(file, image.NewRGBA(image.Rect(0, 0, 64, 64))); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	if err := svc.convertThumbnailToWebP(input, output); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, format, err := image.DecodeConfig(f); err != nil || format != "webp" {
+		t.Fatal(format, err)
+	}
 }

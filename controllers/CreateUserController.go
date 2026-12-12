@@ -9,7 +9,7 @@ import (
 
 type CreateUserRequest struct {
 	Username              string  `json:"username" validate:"required,min=3,max=32"`
-	Password              string  `json:"password" validate:"required,min=8,max=250"`
+	Password              string  `json:"password" validate:"required,min=8,bcryptlen"`
 	Email                 string  `json:"email" validate:"omitempty,email"`
 	Admin                 bool    `json:"admin"`
 	Storage               int64   `json:"storage"`

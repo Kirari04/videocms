@@ -17,7 +17,7 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="{{ .Thumbnail}}" />
     <meta property="og:type" content="video">
-    <meta property="og:url" content="/v/{{.UUID}}">
+    <meta property="og:url" content="{{.PlayerBase}}">
     <meta property="og:video" content="{{.BaseUrl}}{{.StreamUrl}}">
     <meta property="og:video:secure_url" content="{{.BaseUrl}}{{.StreamUrl}}">
     <meta property="og:video:width" content="{{.StreamUrlWidth}}">
@@ -367,7 +367,7 @@
     </div>
 
     <!-- Vidstack Player Script -->
-    <script type="module" src="https://cdn.jsdelivr.net/npm/vidstack@1.15.2/cdn/with-layouts/vidstack.js"></script>
+    <script type="module" src="https://cdn.jsdelivr.net/npm/vidstack@1.15.2/cdn/with-layouts/vidstack.js" integrity="sha384-KcykONBxdf35jmP1cmaJqLtdSBvTAl1Un4IaKki2MXjirgntgpBv7oGnu1qqB9Yi" crossorigin="anonymous"></script>
     {{ end }}
 
     <script>

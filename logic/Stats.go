@@ -49,7 +49,8 @@ func (s *Service) GetSystemStats(from time.Time, to time.Time, points int) (Syst
 	}
 
 	duration := to.Sub(from)
-	if duration <= 0 || points <= 0 {
+	points = min(points, 500)
+	if duration <= 0 || duration > 100*366*24*time.Hour || points <= 0 {
 		return result, nil
 	}
 

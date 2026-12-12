@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"ch/kirari04/videocms/helpers"
+	"ch/kirari04/videocms/middlewares"
 	"ch/kirari04/videocms/models"
 	"fmt"
 	"net/http"
@@ -29,7 +30,7 @@ func (h *Handlers) DownloadPageController(c echo.Context) error {
 		UUID string `validate:"required,uuid_rfc4122" param:"UUID"`
 	}
 	var requestValidation Request
-	if status, err := helpers.Validate(c, &requestValidation); err != nil {
+	if status, err := helpers.ValidatePath(c, &requestValidation); err != nil {
 		return c.Render(status, "error.html", echo.Map{
 			"Title": "Download error",
 			"Error": err.Error(),
@@ -43,7 +44,11 @@ func (h *Handlers) DownloadPageController(c echo.Context) error {
 		})
 	}
 
-	dbLink, err := h.loadPlayerLink(requestValidation.UUID)
+	requestValidation.UUID = middlewares.PublicVideoID(c)
+	dbLink, err := h.loadPlayerLink(c.Param("UUID"))
+	if err == nil {
+		dbLink.UUID = requestValidation.UUID
+	}
 	if err != nil {
 		return c.Render(http.StatusNotFound, "404.html", echo.Map{})
 	}
@@ -74,7 +79,7 @@ func (h *Handlers) DownloadPageController(c echo.Context) error {
 	return c.Render(http.StatusOK, "download.html", echo.Map{
 		"Title":        fmt.Sprintf("Download %s - %s", dbLink.Name, h.Config().AppName),
 		"VideoTitle":   dbLink.Name,
-		"Thumbnail":    h.Logic.ResolvedThumbnailURL(*dbLink),
+		"Thumbnail":    h.playerThumbnail(c, dbLink),
 		"Duration":     formatDownloadDuration(dbLink.File.Duration),
 		"UUID":         dbLink.UUID,
 		"PlayerBase":   playerBaseURL(c, dbLink.UUID),

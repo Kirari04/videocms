@@ -12,6 +12,6 @@ type RemoteDownloadLog struct {
 type RemoteDownloadStatsGetValidation struct {
 	From   string `query:"from"`
 	To     string `query:"to"`
-	Points int    `query:"points"`
+	Points int    `query:"points" validate:"omitempty,min=1,max=500"`
 	UserID uint   `query:"user_id"`
 }

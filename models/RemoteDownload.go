@@ -30,6 +30,7 @@ type RemoteDownload struct {
 	LinkID            uint    `gorm:"index"`
 	LinkUUID          string  `gorm:"size:64;"`
 	FileID            uint    `gorm:"index"`
+	ReservedBytes     int64   `json:"-"`
 	BytesDownloaded   int64
 	TotalSize         int64
 	Duration          float64

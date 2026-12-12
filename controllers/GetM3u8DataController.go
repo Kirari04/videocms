@@ -3,8 +3,10 @@ package controllers
 import (
 	"ch/kirari04/videocms/helpers"
 	"ch/kirari04/videocms/logic"
+	"ch/kirari04/videocms/middlewares"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/labstack/echo/v4"
 )
@@ -34,7 +36,7 @@ func (h *Handlers) GetM3u8Data(c echo.Context) error {
 
 	h.Logic.TrackTraffic(userID, fileID, 0, audioID, uint64(len(*m3u8Str)))
 
-	return c.Blob(status, "application/vnd.apple.mpegurl", []byte(*m3u8Str))
+	return c.Blob(status, "application/vnd.apple.mpegurl", []byte(strings.ReplaceAll(*m3u8Str, c.Param("UUID"), middlewares.PublicVideoID(c))))
 }
 
 func (h *Handlers) GetM3u8DataMulti(c echo.Context) error {
@@ -52,5 +54,5 @@ func (h *Handlers) GetM3u8DataMulti(c echo.Context) error {
 
 	h.Logic.TrackTraffic(userID, fileID, 0, 0, uint64(len(*m3u8Str)))
 
-	return c.Blob(status, "application/vnd.apple.mpegurl", []byte(*m3u8Str))
+	return c.Blob(status, "application/vnd.apple.mpegurl", []byte(strings.ReplaceAll(*m3u8Str, c.Param("UUID"), middlewares.PublicVideoID(c))))
 }

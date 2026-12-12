@@ -15,7 +15,7 @@ var captchaSessionDuration = time.Minute * 20
 
 func (s *Service) GenerateCaptchaJWT(ip string) (string, time.Time, error) {
 	expirationTime := time.Now().Add(captchaSessionDuration)
-	key := []byte(s.Config().JwtSecretKey + "_captcha")
+	key := s.subkey("captcha")
 
 	claims := &CaptchaClaims{
 		IP: ip,
@@ -30,7 +30,7 @@ func (s *Service) GenerateCaptchaJWT(ip string) (string, time.Time, error) {
 }
 
 func (s *Service) VerifyCaptchaJWT(tokenString, ip string) bool {
-	key := []byte(s.Config().JwtSecretKey + "_captcha")
+	key := s.subkey("captcha")
 	claims := &CaptchaClaims{}
 
 	token, err := jwt.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (interface{}, error) {

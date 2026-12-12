@@ -23,3 +23,10 @@ node_modules
 **/*.log
 docs
 videocms-docs
+
+.env
+.env.*
+**/.env
+**/.env.*
+*.sqlite*
+**/*.sqlite*

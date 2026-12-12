@@ -148,3 +148,83 @@ func TestFailedSnapshotDoesNotPersistPartialDefaults(t *testing.T) {
 		t.Fatal("failed load persisted signing keys")
 	}
 }
+
+func TestSnapshotValidatesNumericSettingsAndBitrates(t *testing.T) {
+	db := newSettingsDB(t)
+	snapshot, err := configdb.LoadSnapshot(db, config.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := snapshot.Config
+	if !*cfg.RatelimitEnabled || cfg.CorsAllowOrigins == "*" || *cfg.CorsAllowCredentials {
+		t.Fatal("insecure defaults")
+	}
+	var original models.Setting
+	if err := db.First(&original).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*models.Setting){
+		func(s *models.Setting) { s.Hls240pVideoBitrate = "2k bad" },
+		func(s *models.Setting) { s.Hls2160pVideoBitrate = "-1k" },
+		func(s *models.Setting) { s.Hls720pCrf = "52" },
+		func(s *models.Setting) { s.MaxUploadSessions = "0" },
+		func(s *models.Setting) { s.MaxParallelFFmpegTasks = "17" },
+		func(s *models.Setting) { s.PluginPgsServer = "file:///tmp" },
+		func(s *models.Setting) { s.CaptchaEnabled = "true"; s.CaptchaType = "" },
+		func(s *models.Setting) { s.CaptchaEnabled = "TRUE"; s.CaptchaType = "" },
+		func(s *models.Setting) { s.BaseUrl = "file:///tmp" },
+	} {
+		row := original
+		change(&row)
+		if err := db.Save(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := configdb.LoadSnapshot(db, config.Config{}); err == nil {
+			t.Error("accepted invalid stored setting")
+		}
+	}
+}
+
+func TestAutomaticLegacySettingsUpgrade(t *testing.T) {
+	db := newSettingsDB(t)
+	row := models.Setting{
+		AppName: "Original", BaseUrl: "http://localhost:3000", RatelimitEnabled: "false", MaxUploadSessions: "0",
+		MaxRunningEncodes: "25", MaxParallelFFmpegTasks: "25", MaxParallelDownloads: "2",
+		Hls720pVideoBitrate: "2k bad", Hls1080pVideoBitrate: "4500000", Hls720pCrf: "90",
+		EnablePluginPgsServer: "true", PluginPgsServer: "http://internal.example:5250/subtitles",
+		LegacyMaxUploadChunkSize: "1234567", JwtSecretKey: "keep-original-key",
+	}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		snapshot, err := configdb.LoadSnapshot(db, config.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := snapshot.Config
+		if cfg.JwtSecretKey != row.JwtSecretKey || cfg.AppName != row.AppName || cfg.BaseUrl != row.BaseUrl || *cfg.RatelimitEnabled ||
+			cfg.MaxRunningEncodes != 25 || cfg.MaxParallelFFmpegTasks != 16 || cfg.MaxParallelDownloads != 2 || cfg.MaxUploadSessions != 10 ||
+			cfg.Hls720pCrf != 51 || cfg.Hls720pVideoBitrate != "4500k" || cfg.Hls1080pVideoBitrate != "4500000" ||
+			cfg.MaxUploadChunkSize != 1234567 || cfg.LegacyPGSURL != row.PluginPgsServer || !*cfg.EnablePluginPgsServer {
+			t.Fatal("failed to preserve valid settings or normalize legacy bounds")
+		}
+	}
+	var saved models.Setting
+	if err := db.First(&saved).Error; err != nil || saved.SecurityVersion != 1 || saved.MaxParallelFFmpegTasks != "16" {
+		t.Fatal("upgrade not saved", err)
+	}
+}
+
+func TestLegacyInvalidCaptchaKeepsProtectionEnabled(t *testing.T) {
+	db := newSettingsDB(t)
+	if err := db.Create(&models.Setting{CaptchaEnabled: "true", CaptchaLoginEnabled: "true", CaptchaType: "unknown"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		snapshot, err := configdb.LoadSnapshot(db, config.Config{})
+		if err != nil || !*snapshot.Config.CaptchaEnabled || !*snapshot.Config.CaptchaLoginEnabled {
+			t.Fatal("legacy CAPTCHA disabled or blocked startup", err)
+		}
+	}
+}

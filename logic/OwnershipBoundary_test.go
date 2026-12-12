@@ -151,7 +151,7 @@ func TestOwnershipCreationAllowsRootAndOwnParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file := models.File{UUID: uuid.NewString(), StorageID: "local", Hash: hash, Size: 7}
+	file := models.File{UserID: own.ID, UUID: uuid.NewString(), StorageID: "local", Hash: hash, Size: 7}
 	if err := s.Deps.DB.Create(&file).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -213,13 +213,13 @@ func TestOwnershipCreationKeyChecksExistingOutput(t *testing.T) {
 func TestOwnershipCloneRevalidatesDeletedParent(t *testing.T) {
 	s, own, _ := ownershipTestService(t)
 	parent := ownershipFolder(t, s, own.ID, 0)
-	file := models.File{UUID: uuid.NewString(), StorageID: "local", Hash: "content", Size: 7}
+	file := models.File{UserID: own.ID, UUID: uuid.NewString(), StorageID: "local", Hash: "content", Size: 7}
 	if err := s.Deps.DB.Create(&file).Error; err != nil {
 		t.Fatal(err)
 	}
 	deleted := false
 	if err := s.Deps.DB.Callback().Query().After("gorm:query").Register("test:delete_parent", func(tx *gorm.DB) {
-		if tx.Statement.Table == "users" && !deleted {
+		if tx.Statement.Table == "files" && !deleted {
 			deleted = true
 			if err := tx.Session(&gorm.Session{NewDB: true}).Delete(&parent).Error; err != nil {
 				tx.AddError(err)

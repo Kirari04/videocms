@@ -401,6 +401,7 @@ func (s *Service) TestStorageMount(ctx context.Context, mountID uint, input Stor
 	input.Provider = strings.ToLower(strings.TrimSpace(input.Provider))
 	mountUUID := uuid.NewString()
 	currentEncryptedCredentials := ""
+	var savedConfiguration string
 	if mountID != 0 {
 		var mount models.StorageMount
 		if err := s.Deps.DB.First(&mount, mountID).Error; err != nil {
@@ -417,6 +418,7 @@ func (s *Service) TestStorageMount(ctx context.Context, mountID uint, input Stor
 		}
 		mountUUID = mount.UUID
 		currentEncryptedCredentials = mount.EncryptedCredentials
+		savedConfiguration = mount.Configuration
 	}
 	if input.Provider != models.StorageProviderS3 && input.Provider != models.StorageProviderSFTP {
 		return fmt.Errorf("unsupported storage provider %q", input.Provider)
@@ -431,6 +433,11 @@ func (s *Service) TestStorageMount(ctx context.Context, mountID uint, input Stor
 	)
 	if err != nil {
 		return err
+	}
+	if mountID != 0 && input.Credentials == nil {
+		if err := storage.CheckCredentialReuse(input.Provider, savedConfiguration, configuration); err != nil {
+			return err
+		}
 	}
 	store, err := storage.NewStoreFromMount(ctx, input.Provider, mountUUID, configuration, encryptedCredentials, s.Deps.StorageCipher)
 	if err != nil {
@@ -484,6 +491,11 @@ func (s *Service) UpdateStorageMount(ctx context.Context, mountID uint, input St
 		}
 		if !sameLocation {
 			return models.StorageMount{}, errors.New("detach the storage mount before changing its remote storage location")
+		}
+	}
+	if input.Credentials == nil {
+		if err := storage.CheckCredentialReuse(mount.Provider, mount.Configuration, configuration); err != nil {
+			return models.StorageMount{}, err
 		}
 	}
 	store, err := storage.NewStoreFromMount(ctx, mount.Provider, mount.UUID, configuration, encryptedCredentials, s.Deps.StorageCipher)

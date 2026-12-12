@@ -23,7 +23,7 @@ func TestCaptchaTokensRequireHS256ExpiryAndMatchingIP(t *testing.T) {
 		{"other IP", jwt.SigningMethodHS256, jwt.NewNumericDate(time.Now().Add(time.Minute)), "192.0.2.2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			token, err := jwt.NewWithClaims(tc.method, CaptchaClaims{IP: tc.ip, RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: tc.expires}}).SignedString([]byte(s.Config().JwtSecretKey + "_captcha"))
+			token, err := jwt.NewWithClaims(tc.method, CaptchaClaims{IP: tc.ip, RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: tc.expires}}).SignedString(s.subkey("captcha"))
 			if err != nil {
 				t.Fatal(err)
 			}

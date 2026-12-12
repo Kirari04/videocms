@@ -220,6 +220,7 @@ func (h *Handlers) CreateDownloadJob(c echo.Context) error {
 		}
 	}
 
+	job.LinkUUID = middlewares.PublicVideoID(c)
 	statusURL := h.downloadJobStatusURL(job.LinkUUID, job.UUID)
 	c.Response().Header().Set("Location", statusURL)
 	response, err := h.buildDownloadJobResponse(&job, link, reused)
@@ -243,6 +244,7 @@ func (h *Handlers) GetDownloadJob(c echo.Context) error {
 			return downloadJobJSONError(c, http.StatusNotFound, "job_not_found", "This prepared download is no longer available.")
 		}
 	}
+	job.LinkUUID = middlewares.PublicVideoID(c)
 	response, err := h.buildDownloadJobResponse(job, link, false)
 	if err != nil {
 		return downloadJobJSONError(c, http.StatusInternalServerError, "job_load_failed", "The download status could not be loaded.")

@@ -13,7 +13,7 @@ func TestSecurityHeadersPreservePublicEmbeddingAndProtectAdmin(t *testing.T) {
 	e := echo.New()
 	e.Use(SecurityHeaders())
 	e.GET("/*", func(c echo.Context) error { return c.NoContent(http.StatusOK) })
-	for _, path := range []string{"/my/config", "/api/settings", "/_nuxt/app.js", "/v/video", "/v/video/download", "/captcha/challenge", "/captcha/verify"} {
+	for _, path := range []string{"/my/config", "/api/settings", "/_nuxt/app.js", "/v/video", "/v/video/download", "/v/video/status", "/captcha/challenge", "/captcha/verify"} {
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Referrer-Policy") != "no-referrer" {
@@ -26,7 +26,7 @@ func TestSecurityHeadersPreservePublicEmbeddingAndProtectAdmin(t *testing.T) {
 		if !strings.Contains(csp, "connect-src 'self' blob: https://api.iconify.design ") {
 			t.Fatal("frontend icon provider blocked")
 		}
-		embedded := strings.HasPrefix(path, "/v/") || strings.HasPrefix(path, "/captcha/")
+		embedded := path == "/v/video" || strings.HasPrefix(path, "/captcha/")
 		if embedded {
 			if rec.Header().Get("X-Frame-Options") != "" || !strings.Contains(csp, "frame-ancestors *") {
 				t.Fatalf("public embed blocked: %s", path)

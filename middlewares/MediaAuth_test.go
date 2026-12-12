@@ -4,6 +4,9 @@ import (
 	"ch/kirari04/videocms/app"
 	"ch/kirari04/videocms/auth"
 	"ch/kirari04/videocms/config"
+	"ch/kirari04/videocms/models"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -54,6 +57,19 @@ func runMediaAuth(t *testing.T, routeUUID string, cookieValue string) *httptest.
 	c.SetParamValues(routeUUID)
 
 	factory := newMediaAuthFactory()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{IgnoreRelationshipsWhenMigrating: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, _ := db.DB()
+	defer conn.Close()
+	if err := db.AutoMigrate(&models.Link{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.Link{UUID: "link-uuid"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	factory.Deps.DB = db
 	handler := factory.MediaAuth()(func(c echo.Context) error {
 		claims, ok := MediaClaims(c)
 		if !ok {

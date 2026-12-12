@@ -68,6 +68,10 @@ make dev
 
 Nuxt is available at `http://127.0.0.1:3000` and proxies `/api` and the backend-owned media routes to the hot-reloading Go server on port `3001`. Stopping either process shuts down the other one cleanly.
 
+## First sign-in
+
+For a new installation, run `./main.bin create:user` in the application directory or `docker compose exec videocms ./main.bin create:user` and choose administrator access. Existing installations keep their accounts, data directories and API keys. Database migrations run automatically on startup.
+
 ## Docker Images
 
 Published images are available from:
