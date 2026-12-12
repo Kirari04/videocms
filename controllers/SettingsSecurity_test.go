@@ -163,3 +163,37 @@ func TestSigningKeyRotationIsExplicitAndRevokesOldTokens(t *testing.T) {
 	}
 	sessionLogin(t, h, user.Username, "original-password")
 }
+
+func TestSettingsCannotCreateOrRestoreLegacyPGSTrust(t *testing.T) {
+	h, row := settingsSecurityHandlers(t)
+	row.PluginPgsServer = "http://old.example:5100/ocr"
+	row.EnablePluginPgsServer = "true"
+	row.SecurityVersion = 0
+	if err := h.Deps.DB.Save(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := configdb.LoadSnapshot(h.Deps.DB, h.Config()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ endpoint, want string }{
+		{row.PluginPgsServer, row.PluginPgsServer},
+		{"http://new.example:5100/ocr", ""},
+		{row.PluginPgsServer, ""},
+	} {
+		body := map[string]any{}
+		if err := json.Unmarshal(securityRequest(t, h.GetSettings, "GET", "").Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		body["PluginPgsServer"] = tc.endpoint
+		body["SecurityVersion"] = 0
+		body["LegacyPGS"] = true
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := securityRequest(t, h.UpdateSettings, "PUT", string(raw))
+		if res.Code != 200 || h.Config().LegacyPGSURL != tc.want {
+			t.Fatalf("incorrect PGS trust after save: %d", res.Code)
+		}
+	}
+}

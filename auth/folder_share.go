@@ -32,7 +32,7 @@ func (s *Service) GenerateFolderShareToken(share *models.FolderShare) (string, t
 			ExpiresAt: jwt.NewNumericDate(expires), IssuedAt: jwt.NewNumericDate(time.Now()),
 		},
 	}
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(s.Config().JwtSecretKey + "_folder_share"))
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(s.subkey("folder_share"))
 	return token, expires, err
 }
 
@@ -42,7 +42,7 @@ func (s *Service) VerifyFolderShareToken(token string, share *models.FolderShare
 	}
 	claims := &FolderShareClaims{}
 	parsed, err := jwt.ParseWithClaims(token, claims, func(_ *jwt.Token) (any, error) {
-		return []byte(s.Config().JwtSecretKey + "_folder_share"), nil
+		return s.subkey("folder_share"), nil
 	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithAudience(folderShareAudience), jwt.WithExpirationRequired())
 	return err == nil && parsed.Valid && claims.Subject == share.Token && claims.AccessVersion == share.AccessVersion
 }

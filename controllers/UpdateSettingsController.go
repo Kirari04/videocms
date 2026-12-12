@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/labstack/echo/v4"
@@ -54,6 +55,8 @@ func (h *Handlers) UpdateSettings(c echo.Context) error {
 
 	var setting models.Setting
 	setting.ID = validation.ID
+	setting.SecurityVersion = previousSetting.SecurityVersion
+	setting.LegacyPGS = previousSetting.LegacyPGS && validation.PluginPgsServer == previousSetting.PluginPgsServer
 	setting.AppName = validation.AppName
 	setting.BaseUrl = validation.BaseUrl
 	setting.ProjectExampleVideo = validation.ProjectExampleVideo
@@ -164,16 +167,13 @@ func (h *Handlers) UpdateSettings(c echo.Context) error {
 			_ = h.Deps.Background.CancelKinds(context.Background(), []string{"download.prepare"}, actorID, actorName, "Prepared downloads disabled by administrator")
 		}
 	}
+	c.Response().Header().Set("X-VideoCMS-Restart-Required", "cors, proxies, body limits, rate limits")
 	return c.String(http.StatusOK, "ok")
 }
 
 func settingFlagEnabled(value string, fallback bool) bool {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "true", "1":
-		return true
-	case "false", "0":
-		return false
-	default:
-		return fallback
+	if enabled, err := strconv.ParseBool(strings.TrimSpace(value)); err == nil {
+		return enabled
 	}
+	return fallback
 }

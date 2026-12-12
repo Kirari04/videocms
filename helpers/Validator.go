@@ -1,6 +1,7 @@
 package helpers
 
 import (
+	"ch/kirari04/videocms/models"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 )
 
 var validate = validator.New()
+
+func init() { models.RegisterValidation(validate) }
 
 type ValidationError struct {
 	FailedField string
@@ -42,5 +45,17 @@ func Validate[ValidationModel any](c echo.Context, validationModel *ValidationMo
 		return http.StatusBadRequest, fmt.Errorf("%s [%s] : %s", errors[0].FailedField, errors[0].Tag, errors[0].Value)
 	}
 
+	return 0, nil
+}
+
+// ValidatePath binds route parameters only. A body or query string must
+// never override an identifier already authorized by the media middleware.
+func ValidatePath[T any](c echo.Context, request *T) (int, error) {
+	if err := new(echo.DefaultBinder).BindPathParams(c, request); err != nil {
+		return http.StatusBadRequest, errors.New("invalid request path")
+	}
+	if fields := ValidateStruct(request); len(fields) > 0 {
+		return http.StatusBadRequest, fmt.Errorf("invalid %s", fields[0].FailedField)
+	}
 	return 0, nil
 }

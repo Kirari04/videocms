@@ -16,7 +16,7 @@ func (h *Handlers) GetVideoData(c echo.Context) error {
 		FILE    string `validate:"required" param:"FILE"`
 	}
 	var requestValidation Request
-	if status, err := helpers.Validate(c, &requestValidation); err != nil {
+	if status, err := helpers.ValidatePath(c, &requestValidation); err != nil {
 		return c.String(status, err.Error())
 	}
 

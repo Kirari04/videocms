@@ -1,12 +1,15 @@
 package controllers
 
 import (
+	"ch/kirari04/videocms/auth"
 	"ch/kirari04/videocms/helpers"
 	"ch/kirari04/videocms/models"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"gorm.io/gorm"
@@ -22,6 +25,13 @@ func (h *Handlers) AuthLogin(c echo.Context) error {
 		return c.String(status, err.Error())
 	}
 
+	browser := c.Request().Header.Get("X-VideoCMS-Session") == "cookie"
+	if browser && !auth.BrowserRequestAllowed(c.Request()) {
+		return c.NoContent(http.StatusForbidden)
+	}
+	if !h.loginAttempts.allow(strings.ToLower(userValidation.Username), 10) {
+		return c.NoContent(http.StatusTooManyRequests)
+	}
 	// validate captcha
 	if *h.Config().CaptchaLoginEnabled {
 		success, err := h.Auth.CaptchaValid(c)
@@ -56,8 +66,23 @@ func (h *Handlers) AuthLogin(c echo.Context) error {
 		return c.NoContent(http.StatusInternalServerError)
 	}
 
+	c.Response().Header().Set("Cache-Control", "no-store")
+	if browser {
+		tokenString = h.setBrowserSession(c, tokenString, expirationTime)
+	}
 	return c.JSON(http.StatusOK, echo.Map{
 		"exp":   expirationTime,
 		"token": tokenString,
 	})
+}
+
+func (h *Handlers) setBrowserSession(c echo.Context, token string, expires time.Time) string {
+	cookie := &http.Cookie{Name: auth.BrowserCookie, Value: token, HttpOnly: true, Path: "/api", Secure: h.requestIsHTTPS(c), SameSite: http.SameSiteLaxMode, Expires: expires}
+	if token == "" {
+		cookie.MaxAge = -1
+	}
+	c.SetCookie(cookie)
+	// Expire the pre-upgrade script-readable JWT.
+	c.SetCookie(&http.Cookie{Name: "token", Path: "/", MaxAge: -1, Secure: cookie.Secure, HttpOnly: true})
+	return auth.BrowserProof(token)
 }

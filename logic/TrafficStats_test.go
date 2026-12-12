@@ -87,3 +87,24 @@ func sumTrafficPoints(points []TrafficStatPoint) uint64 {
 	}
 	return total
 }
+
+func TestStatsBoundBucketCountAndScopeNames(t *testing.T) {
+	db := newStorageAdminTestDB(t)
+	svc := NewService(&app.Deps{DB: db})
+	now := time.Now()
+	for _, link := range []models.Link{{UserID: 1, FileID: 7, Name: "other"}, {UserID: 2, FileID: 7, Name: "mine"}} {
+		if err := db.Create(&link).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc.TrackTraffic(2, 7, 0, 0, 125)
+	from, to := now.Add(-time.Hour), now.Add(time.Hour)
+	stats, err := svc.GetTrafficStats(from, to, 1000000, 2, 0, 0)
+	if err != nil || len(stats.Traffic) > 502 || len(stats.Traffic) == 0 {
+		t.Fatal(len(stats.Traffic), err)
+	}
+	top, err := svc.GetTopTraffic(from, to, 2, 5, "files")
+	if err != nil || len(top) != 1 || top[0].Name != "mine" {
+		t.Fatal(top, err)
+	}
+}

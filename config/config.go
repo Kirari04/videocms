@@ -43,8 +43,8 @@ type Config struct {
 
 	ProjectExampleVideo string
 
-	JwtSecretKey      string
-	JwtMediaSecretKey string
+	JwtSecretKey      string `json:"-"`
+	JwtMediaSecretKey string `json:"-"`
 
 	ReloadHtml       *bool
 	EncodingEnabled  *bool
@@ -93,11 +93,11 @@ type Config struct {
 	CaptchaLoginEnabled          *bool
 	CaptchaPlayerEnabled         *bool
 	CaptchaType                  string
-	Captcha_Recaptcha_PrivateKey string
+	Captcha_Recaptcha_PrivateKey string `json:"-"`
 	Captcha_Recaptcha_PublicKey  string
-	Captcha_Hcaptcha_PrivateKey  string
+	Captcha_Hcaptcha_PrivateKey  string `json:"-"`
 	Captcha_Hcaptcha_PublicKey   string
-	Captcha_Turnstile_PrivateKey string
+	Captcha_Turnstile_PrivateKey string `json:"-"`
 	Captcha_Turnstile_PublicKey  string
 
 	EncodeHls240p        *bool
@@ -122,6 +122,7 @@ type Config struct {
 	Hls2160pVideoBitrate string
 	Hls2160pCrf          int
 
+	LegacyPGSURL          string `json:"-"`
 	PluginPgsServer       string
 	EnablePluginPgsServer *bool
 

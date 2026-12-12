@@ -3,24 +3,24 @@ package services
 import (
 	"ch/kirari04/videocms/background"
 	"ch/kirari04/videocms/config"
+	"ch/kirari04/videocms/helpers"
 	"ch/kirari04/videocms/models"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
-	"net"
+	"mime/multipart"
+	"net/http"
+
 	"os"
 	"os/exec"
-	"path"
+
 	"path/filepath"
-	"regexp"
+
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/imroc/req/v3"
 	"gorm.io/gorm"
 )
 
@@ -409,66 +409,21 @@ func (w *WorkerGroup) runEncodeQuality(ctx context.Context, encodingTask models.
 	}
 	defer w.cleanupEncodingResource(task, "output workspace", cleanupOutput)
 
-	var frameRateString string
-	var segmenDuration int = 4
+	if encodingTask.Type != "hls" || !models.ValidBitrate(encodingTask.VideoBitrate) {
+		return w.failEncodingTask(&encodingTask, errors.New("invalid quality type or video bitrate"))
+	}
+	number := strings.TrimRight(encodingTask.VideoBitrate, "kKmM")
+	rate, _ := strconv.Atoi(number)
+	args := append(helpers.MediaInputOptions(), "-i", absFileInput, "-sn", "-an", "-c:v", "libx264", "-profile:v", encodingTask.Profile, "-level:v", encodingTask.Level,
+		"-pix_fmt", "yuv420p", "-crf", fmt.Sprint(encodingTask.Crf), "-maxrate", encodingTask.VideoBitrate, "-bufsize", strconv.Itoa(rate*2)+strings.TrimPrefix(encodingTask.VideoBitrate, number))
 	if encodingTask.AvgFrameRate > 0 {
-		frameRateString = fmt.Sprintf("-r %.4f", encodingTask.AvgFrameRate)
+		args = append(args, "-r", fmt.Sprintf("%.4f", encodingTask.AvgFrameRate))
 	}
-
-	encFilePath := fmt.Sprintf("%s/%s", absFolderOutput, encodingTask.OutputFile)
-
-	var ffmpegCommand string
-	switch encodingTask.Type {
-	case "hls":
-
-		ffmpegCommand = "ffmpeg " +
-			fmt.Sprintf("-i %s ", absFileInput) + // input file
-			fmt.Sprint("-sn ") + // disable subtitle
-			fmt.Sprint("-an ") + // disable audio
-			fmt.Sprint("-c:v libx264 ") + // setting video codec libx264
-			fmt.Sprintf("-profile:v %s ", encodingTask.Profile) +
-			fmt.Sprintf("-level:v %s ", encodingTask.Level) +
-			fmt.Sprint("-pix_fmt yuv420p ") + // YUV 4:2:0
-			fmt.Sprintf("-crf %d ", encodingTask.Crf) + // setting crf
-			fmt.Sprintf("-maxrate %s ", encodingTask.VideoBitrate) + // setting max video bitrate
-			fmt.Sprintf("-bufsize %sk ", strconv.Itoa(extractNumber(encodingTask.VideoBitrate)*2)) + // setting video bufsize
-			fmt.Sprintf("%s ", frameRateString) + // (optional) setting framerate
-			fmt.Sprintf("-force_key_frames \"expr:gte(t,n_forced*%d)\" ", segmenDuration) + // force keyframes every segmentDuration
-			"-flags +cgop " + // closed GOP
-			fmt.Sprintf("-s %dx%d ", encodingTask.Width, encodingTask.Height) + // setting resolution
-			fmt.Sprint("-sc_threshold 0 ") +
-			"-f hls " + // hls playlist
-			fmt.Sprintf("-hls_time %d ", segmenDuration) + // segment duration
-			fmt.Sprint("-hls_playlist_type vod ") +
-			fmt.Sprint("-hls_segment_type mpegts ") +
-			fmt.Sprint("-hls_list_size 0 ") +
-			"-hls_flags independent_segments " + // signals that segments can be decoded independently
-			fmt.Sprint("-start_number 0 ") + // start number
-			fmt.Sprintf("%s ", encFilePath) + // output file
-			fmt.Sprintf("-progress unix://%s -y", w.tempSock(ctx,
-				totalDuration,
-				fmt.Sprintf("%x", sha256.Sum256([]byte(uuid.NewString()))),
-				&encodingTask,
-				task,
-			)) // progress tracking
-	default:
-		return w.failEncodingTask(
-			&encodingTask,
-			fmt.Errorf("unsupported quality encoding type %q", encodingTask.Type),
-		)
-	}
-
-	cmd := exec.CommandContext(ctx,
-		"bash",
-		"-c",
-		ffmpegCommand)
-	diagnostics := newEncodingDiagnosticTail(8192)
-	cmd.Stdout = diagnostics
-	cmd.Stderr = diagnostics
-
+	args = append(args, "-force_key_frames", "expr:gte(t,n_forced*4)", "-flags", "+cgop", "-s", fmt.Sprintf("%dx%d", encodingTask.Width, encodingTask.Height), "-sc_threshold", "0", "-hls_flags", "independent_segments")
+	args = append(args, "-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod", "-hls_segment_type", "mpegts", "-hls_list_size", "0", "-start_number", "0", filepath.Join(absFolderOutput, encodingTask.OutputFile))
 	start := time.Now()
-	if err := cmd.Run(); err != nil {
-		return w.failEncodingTask(&encodingTask, ffmpegEncodingError(ctx, err, diagnostics))
+	if err := w.runMediaCommand(ctx, args, totalDuration, &encodingTask, task); err != nil {
+		return w.failEncodingTask(&encodingTask, err)
 	}
 	if !background.BeginCommit(ctx, "Publishing encoded quality") {
 		return context.Canceled
@@ -516,50 +471,14 @@ func (w *WorkerGroup) runEncodeAudio(ctx context.Context, encodingTask models.Au
 	}
 	defer w.cleanupEncodingResource(task, "output workspace", cleanupOutput)
 
-	var ffmpegCommand string
-	switch encodingTask.Type {
-	case "hls":
-
-		segmenDuration := 4
-
-		ffmpegCommand = "ffmpeg " +
-			fmt.Sprintf("-i %s ", absFileInput) + // input file
-			"-sn " + // disable subtitle
-			"-vn " + // disable video stream
-			fmt.Sprintf("-map 0:a:%d ", encodingTask.Index) + // mapping first audio stream
-			`-af aformat=channel_layouts="7.1|5.1|stereo" ` +
-			fmt.Sprintf("-c:a %s ", encodingTask.Codec) + // setting audio codec
-			"-f hls " + // hls playlist
-			fmt.Sprintf("-hls_time %d ", segmenDuration) + // segment duration
-			fmt.Sprint("-hls_playlist_type vod ") +
-			fmt.Sprint("-hls_segment_type mpegts ") +
-			fmt.Sprint("-hls_list_size 0 ") +
-			fmt.Sprint("-start_number 0 ") + // start number
-			fmt.Sprintf("%s/%s ", absFolderOutput, encodingTask.OutputFile) + // output file
-			fmt.Sprintf("-progress unix://%s -y", w.tempSock(ctx,
-				totalDuration,
-				fmt.Sprintf("%x", sha256.Sum256([]byte(uuid.NewString()))),
-				&encodingTask,
-				task,
-			)) // progress tracking
-	default:
-		return w.failEncodingTask(
-			&encodingTask,
-			fmt.Errorf("unsupported audio encoding type %q", encodingTask.Type),
-		)
+	if encodingTask.Type != "hls" {
+		return w.failEncodingTask(&encodingTask, errors.New("unsupported audio encoding type"))
 	}
-
-	cmd := exec.CommandContext(ctx,
-		"bash",
-		"-c",
-		ffmpegCommand)
-	diagnostics := newEncodingDiagnosticTail(8192)
-	cmd.Stdout = diagnostics
-	cmd.Stderr = diagnostics
-
+	args := append(helpers.MediaInputOptions(), "-i", absFileInput, "-sn", "-vn", "-map", fmt.Sprintf("0:a:%d", encodingTask.Index), "-af", "aformat=channel_layouts=7.1|5.1|stereo", "-c:a", encodingTask.Codec)
+	args = append(args, "-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod", "-hls_segment_type", "mpegts", "-hls_list_size", "0", "-start_number", "0", filepath.Join(absFolderOutput, encodingTask.OutputFile))
 	start := time.Now()
-	if err := cmd.Run(); err != nil {
-		return w.failEncodingTask(&encodingTask, ffmpegEncodingError(ctx, err, diagnostics))
+	if err := w.runMediaCommand(ctx, args, totalDuration, &encodingTask, task); err != nil {
+		return w.failEncodingTask(&encodingTask, err)
 	}
 	if !background.BeginCommit(ctx, "Publishing encoded audio") {
 		return context.Canceled
@@ -601,7 +520,10 @@ func (w *WorkerGroup) runEncodeSub(ctx context.Context, encodingTask models.Subt
 	}
 	defer w.cleanupEncodingResource(task, "output workspace", cleanupOutput)
 
-	var ffmpegCommand string
+	if encodingTask.Type != "ass" && encodingTask.Type != "vtt" {
+		return w.failEncodingTask(&encodingTask, errors.New("unsupported subtitle encoding type"))
+	}
+	var args []string
 
 	if encodingTask.OriginalCodec == "hdmv_pgs_subtitle" {
 		cfg := w.Config()
@@ -621,85 +543,14 @@ func (w *WorkerGroup) runEncodeSub(ctx context.Context, encodingTask models.Subt
 			return os.Remove(preprocessedInput)
 		})
 
-		switch encodingTask.Type {
-		case "ass":
-			ffmpegCommand = "ffmpeg " +
-				fmt.Sprintf("-i %s ", absFileInput) + // input file
-				fmt.Sprintf("-c:s %s ", encodingTask.Codec) + // setting audio codec
-				fmt.Sprintf("%s/%s ", absFolderOutput, encodingTask.OutputFile) + // output file
-				fmt.Sprintf("-progress unix://%s -y", w.tempSock(ctx,
-					totalDuration,
-					fmt.Sprintf("%x", sha256.Sum256([]byte(uuid.NewString()))),
-					&encodingTask,
-					task,
-				)) // progress tracking
-		case "vtt":
-			ffmpegCommand = "ffmpeg " +
-				fmt.Sprintf("-i %s ", absFileInput) + // input file
-				fmt.Sprintf("-c:s %s ", encodingTask.Codec) + // setting audio codec
-				fmt.Sprintf("%s/%s ", absFolderOutput, encodingTask.OutputFile) + // output file
-				fmt.Sprintf("-progress unix://%s -y", w.tempSock(ctx,
-					totalDuration,
-					fmt.Sprintf("%x", sha256.Sum256([]byte(uuid.NewString()))),
-					&encodingTask,
-					task,
-				)) // progress tracking
-		default:
-			return w.failEncodingTask(
-				&encodingTask,
-				fmt.Errorf("unsupported subtitle encoding type %q", encodingTask.Type),
-			)
-		}
+		args = []string{"-protocol_whitelist", "file", "-f", "srt", "-i", absFileInput}
 	} else {
-		// normal subtitles
-		switch encodingTask.Type {
-		case "ass":
-			ffmpegCommand = "ffmpeg " +
-				fmt.Sprintf("-i %s ", absFileInput) + // input file
-				"-an " + // disable audio
-				"-vn " + // disable video stream
-				fmt.Sprintf("-map 0:s:%d ", encodingTask.Index) + // mapping first audio stream
-				fmt.Sprintf("-c:s %s ", encodingTask.Codec) + // setting audio codec
-				fmt.Sprintf("%s/%s ", absFolderOutput, encodingTask.OutputFile) + // output file
-				fmt.Sprintf("-progress unix://%s -y", w.tempSock(ctx,
-					totalDuration,
-					fmt.Sprintf("%x", sha256.Sum256([]byte(uuid.NewString()))),
-					&encodingTask,
-					task,
-				)) // progress tracking
-		case "vtt":
-			ffmpegCommand = "ffmpeg " +
-				fmt.Sprintf("-i %s ", absFileInput) + // input file
-				"-an " + // disable audio
-				"-vn " + // disable video stream
-				fmt.Sprintf("-map 0:s:%d ", encodingTask.Index) + // mapping first audio stream
-				fmt.Sprintf("-c:s %s ", encodingTask.Codec) + // setting audio codec
-				fmt.Sprintf("%s/%s ", absFolderOutput, encodingTask.OutputFile) + // output file
-				fmt.Sprintf("-progress unix://%s -y", w.tempSock(ctx,
-					totalDuration,
-					fmt.Sprintf("%x", sha256.Sum256([]byte(uuid.NewString()))),
-					&encodingTask,
-					task,
-				)) // progress tracking
-		default:
-			return w.failEncodingTask(
-				&encodingTask,
-				fmt.Errorf("unsupported subtitle encoding type %q", encodingTask.Type),
-			)
-		}
+		args = append(helpers.MediaInputOptions(), "-i", absFileInput, "-an", "-vn", "-map", fmt.Sprintf("0:s:%d", encodingTask.Index))
 	}
-
-	cmd := exec.CommandContext(ctx,
-		"bash",
-		"-c",
-		ffmpegCommand)
-	diagnostics := newEncodingDiagnosticTail(8192)
-	cmd.Stdout = diagnostics
-	cmd.Stderr = diagnostics
-
+	args = append(args, "-c:s", encodingTask.Codec, filepath.Join(absFolderOutput, encodingTask.OutputFile))
 	start := time.Now()
-	if err := cmd.Run(); err != nil {
-		return w.failEncodingTask(&encodingTask, ffmpegEncodingError(ctx, err, diagnostics))
+	if err := w.runMediaCommand(ctx, args, totalDuration, &encodingTask, task); err != nil {
+		return w.failEncodingTask(&encodingTask, err)
 	}
 	if !background.BeginCommit(ctx, "Publishing encoded subtitle") {
 		return context.Canceled
@@ -719,77 +570,57 @@ func (w *WorkerGroup) runEncodeSub(ctx context.Context, encodingTask models.Subt
 	return w.completeEncodingTask(&encodingTask)
 }
 
-func (w *WorkerGroup) tempSock(ctx context.Context, totalDuration float64, sockFileName string, encodingTask IwithProcess, task EncodingTask) string {
-	sockFilePath := path.Join(os.TempDir(), sockFileName)
-	if err := os.Remove(sockFilePath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		w.encodingTaskLog("progress_socket_cleanup_failed", task, time.Time{}, err)
-	}
-	l, err := net.Listen("unix", sockFilePath)
-	if err != nil {
-		w.encodingTaskLog("progress_socket_listen_failed", task, time.Time{}, err)
-		return sockFilePath
-	}
-
-	go func() {
-		defer l.Close()
-		go func() {
-			<-ctx.Done()
-			_ = l.Close()
-		}()
-		re := regexp.MustCompile(`out_time_ms=(\d+)`)
-		fd, err := l.Accept()
-		if err != nil {
-			w.encodingTaskLog("progress_socket_accept_failed", task, time.Time{}, err)
-			return
+// Let os/exec own and drain both pipes, including on early exits.
+func (w *WorkerGroup) runMediaCommand(ctx context.Context, args []string, duration float64, media IwithProcess, task EncodingTask) error {
+	cmd := exec.CommandContext(ctx, "ffmpeg", append([]string{"-nostdin", "-y", "-progress", "pipe:1"}, args...)...)
+	diagnostics := newEncodingDiagnosticTail(8192)
+	cmd.Stderr = diagnostics
+	cmd.Stdout = &progressWriter{duration: duration, report: func(value float64) {
+		media.SetProcess(value)
+		background.ReportProgress(ctx, value, "Encoding media")
+		if result := media.Save(w.deps.DB); result.Error != nil {
+			w.encodingTaskLog("progress_persist_failed", task, time.Time{}, result.Error)
 		}
-		defer fd.Close()
-		buf := make([]byte, 16)
-		data := ""
-		progress := ""
-		for {
-			n, err := fd.Read(buf)
+	}}
+	if err := cmd.Run(); err != nil {
+		return ffmpegEncodingError(ctx, err, diagnostics)
+	}
+	return nil
+}
+
+type progressWriter struct {
+	pending        string
+	duration, last float64
+	report         func(float64)
+}
+
+func (w *progressWriter) Write(data []byte) (int, error) {
+	w.pending += string(data)
+	for {
+		line, rest, ok := strings.Cut(w.pending, "\n")
+		if !ok {
+			if len(w.pending) > 4096 {
+				w.pending = ""
+			}
+			break
+		}
+		w.pending = rest
+		var value float64
+		if micros, ok := strings.CutPrefix(line, "out_time_ms="); ok && w.duration > 0 {
+			n, err := strconv.ParseInt(micros, 10, 64)
 			if err != nil {
-				if !errors.Is(err, io.EOF) {
-					w.encodingTaskLog("progress_socket_read_failed", task, time.Time{}, err)
-				}
-				return
+				continue
 			}
-			data += string(buf[:n])
-			if len(data) > 4096 {
-				data = data[len(data)-4096:]
-			}
-			a := re.FindAllStringSubmatch(data, -1)
-			cp := ""
-			if len(a) > 0 && len(a[len(a)-1]) > 0 {
-				c, _ := strconv.Atoi(a[len(a)-1][len(a[len(a)-1])-1])
-				cp = fmt.Sprintf("%.2f", float64(c)/totalDuration/1000000)
-			}
-			if strings.Contains(data, "progress=end") {
-				cp = "1.0"
-			}
-			if cp == "" {
-				cp = ".0"
-			}
-			if cp != progress {
-				progress = cp
-				// fmt.Println("progress: ", progress)
-				floatProg, err := strconv.ParseFloat(progress, 64)
-				if err != nil {
-					w.encodingTaskLog("progress_parse_failed", task, time.Time{}, err)
-					continue
-				}
-				if floatProg != 0 {
-					encodingTask.SetProcess(floatProg)
-					background.ReportProgress(ctx, floatProg, "Encoding media")
-				}
-				if result := encodingTask.Save(w.deps.DB); result.Error != nil {
-					w.encodingTaskLog("progress_persist_failed", task, time.Time{}, result.Error)
-				}
-			}
+			value = min(float64(n)/1e6/w.duration, 1)
+		} else if line == "progress=end" {
+			value = 1
 		}
-	}()
-
-	return sockFilePath
+		if (value == 1 && w.last < 1) || value >= w.last+0.01 {
+			w.last = value
+			w.report(value)
+		}
+	}
+	return len(data), nil
 }
 
 func (w *WorkerGroup) originalFileExists(fileID uint) (bool, error) {
@@ -868,19 +699,8 @@ func (w *WorkerGroup) prepocessPgs(ctx context.Context, encodingTask models.Subt
 	pgsOutputFilePath := fmt.Sprintf("%s/%s.srt", absFolderOutput, encodingTask.OutputFile)
 	defer os.Remove(ffmpegOutputFilePath)
 
-	ffmpegCommand := "ffmpeg -y " +
-		fmt.Sprintf("-i %s ", *absFileInput) + // input file
-		"-an " + // disable audio
-		"-vn " + // disable video stream
-		fmt.Sprintf("-map 0:s:%d ", encodingTask.Index) + // mapping first audio stream
-		fmt.Sprintf("-c:s copy ") + // setting audio codec
-		ffmpegOutputFilePath // output file progress
-
-	// convert to srt
-	cmd := exec.CommandContext(ctx,
-		"bash",
-		"-c",
-		ffmpegCommand)
+	args := append(helpers.MediaInputOptions(), "-nostdin", "-y", "-i", *absFileInput, "-an", "-vn", "-map", fmt.Sprintf("0:s:%d", encodingTask.Index), "-c:s", "copy", ffmpegOutputFilePath)
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	diagnostics := newEncodingDiagnosticTail(8192)
 	cmd.Stdout = diagnostics
 	cmd.Stderr = diagnostics
@@ -897,33 +717,43 @@ func (w *WorkerGroup) prepocessPgs(ctx context.Context, encodingTask models.Subt
 	requestCtx, cancel := context.WithTimeout(ctx, time.Minute*5)
 	defer cancel()
 
-	client := req.C()
-	res, err := client.R().
-		SetContext(requestCtx).
-		SetFileReader("file", "subtitle.sup", pgsFile).
-		Post(w.Config().PluginPgsServer)
+	body, writer := io.Pipe()
+	defer body.Close()
+	form := multipart.NewWriter(writer)
+	cfg := w.Config()
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, cfg.PluginPgsServer, body)
 	if err != nil {
-		return fmt.Errorf("send PGS subtitle to preprocessing service: %w", err)
+		return err
 	}
-	if !res.IsSuccessState() {
-		return fmt.Errorf("PGS preprocessing service returned HTTP %d", res.StatusCode)
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	go func() {
+		part, err := form.CreateFormFile("file", "subtitle.sup")
+		if err == nil {
+			_, err = io.Copy(part, pgsFile)
+		}
+		if err == nil {
+			err = form.Close()
+		}
+		writer.CloseWithError(err)
+	}()
+	res, err := DoPGSRequest(request, cfg.LegacyPGSURL)
+	if err != nil {
+		return fmt.Errorf("send PGS subtitle: %w", err)
 	}
-	if err := os.WriteFile(pgsOutputFilePath, res.Bytes(), 0644); err != nil {
-		return fmt.Errorf("save preprocessed PGS subtitle: %w", err)
+	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return fmt.Errorf("PGS service returned HTTP %d", res.StatusCode)
+	}
+	const limit = 16 << 20
+	subtitle, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || len(subtitle) > limit {
+		return errors.New("invalid or oversized PGS response")
+	}
+	if err := os.WriteFile(pgsOutputFilePath, subtitle, 0600); err != nil {
+		return err
 	}
 	*absFileInput = pgsOutputFilePath
 	return nil
-}
-
-func extractNumber(input string) int {
-	re := regexp.MustCompile(`[-]?\d[\d,]*[\.]?[\d{2}]*`)
-	submatchall := re.FindAllString(input, -1)
-	if len(submatchall) > 0 {
-		if i, err := strconv.Atoi(submatchall[0]); err == nil {
-			return i
-		}
-	}
-	return 0
 }
 
 func dirSize(path string) (int64, error) {

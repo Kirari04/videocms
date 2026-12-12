@@ -5,7 +5,9 @@ import (
 	"ch/kirari04/videocms/models"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"strings"
 
 	"gorm.io/gorm"
 )
@@ -275,27 +277,44 @@ func (s *Service) ResetUserPassword(id uint64, newPassword string) (int, error) 
 	return http.StatusOK, nil
 }
 
-func (s *Service) CheckStorageQuota(userId uint, additionalSize int64, excludeClientUploadUUID string) (int, error) {
+func (s *Service) CheckStorageQuota(userID uint, size int64, exclude string) (int, error) {
+	return CheckStorageQuotaTx(s.Deps.DB, userID, size, exclude)
+}
+
+func CheckStorageQuotaTx(db *gorm.DB, userID uint, size int64, exclude string) (int, error) {
+	remaining, err := RemainingStorage(db, userID, exclude)
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+	if size < 0 || size > remaining {
+		return http.StatusForbidden, errors.New("storage quota exceeded")
+	}
+	return http.StatusOK, nil
+}
+
+// RemainingStorage must run in the same transaction as the reservation or link
+// insert. An import replaces its own reservation, never another user's.
+func RemainingStorage(db *gorm.DB, userId uint, excludeClientUploadUUID string) (int64, error) {
 	var user models.User
-	if err := s.Deps.DB.First(&user, userId).Error; err != nil {
-		return http.StatusInternalServerError, errors.New("failed to fetch user")
+	if err := db.First(&user, userId).Error; err != nil {
+		return 0, errors.New("failed to fetch user")
 	}
 
 	if user.Storage == 0 {
-		return http.StatusOK, nil
+		return math.MaxInt64, nil
 	}
 
 	var usedStorage int64
-	if err := s.Deps.DB.Model(&models.Link{}).
+	if err := db.Model(&models.Link{}).
 		Joins("inner join files on files.id = links.file_id").
 		Where("links.user_id = ?", userId).
 		Select("COALESCE(SUM(files.size), 0)").
 		Scan(&usedStorage).Error; err != nil {
-		return http.StatusInternalServerError, errors.New("failed to calculate used storage")
+		return 0, errors.New("failed to calculate used storage")
 	}
 
 	var pendingStorage int64
-	query := s.Deps.DB.Model(&models.UploadSession{}).
+	query := db.Model(&models.UploadSession{}).
 		Where("user_id = ?", userId).
 		Where("status IN ?", []string{
 			models.UploadStatusCreated,
@@ -308,12 +327,44 @@ func (s *Service) CheckStorageQuota(userId uint, additionalSize int64, excludeCl
 		query = query.Where("client_upload_uuid != ?", excludeClientUploadUUID)
 	}
 	if err := query.Select("COALESCE(SUM(quota_bytes), 0)").Scan(&pendingStorage).Error; err != nil {
-		return http.StatusInternalServerError, errors.New("failed to calculate pending storage")
+		return 0, errors.New("failed to calculate pending storage")
 	}
 
-	if usedStorage+pendingStorage+additionalSize > user.Storage {
-		return http.StatusForbidden, fmt.Errorf("storage quota exceeded: %d/%d bytes used", usedStorage+pendingStorage, user.Storage)
+	var reserved int64
+	remote := db.Model(&models.RemoteDownload{}).Where("user_id = ? AND status IN ?", userId, models.ActiveRemoteDownloadStatuses())
+	if id, ok := strings.CutPrefix(excludeClientUploadUUID, "remote:"); ok {
+		remote = remote.Where("id <> ?", id)
 	}
+	if err := remote.Select("COALESCE(SUM(reserved_bytes),0)").Scan(&reserved).Error; err != nil {
+		return 0, errors.New("failed to calculate reserved storage")
+	}
+	remaining := user.Storage
+	for _, size := range []int64{usedStorage, pendingStorage, reserved} {
+		if size < 0 || size >= remaining {
+			return 0, nil
+		}
+		remaining -= size
+	}
+	return remaining, nil
+}
 
+// CheckUploadSessionLimit is also called inside each session creation
+// transaction so simple and TUS uploads compete for the same slots.
+func CheckUploadSessionLimit(db *gorm.DB, userID uint, group string, global int64) (int, error) {
+	var user models.User
+	if err := db.First(&user, userID).Error; err != nil {
+		return http.StatusInternalServerError, err
+	}
+	var count int64
+	query := db.Model(&models.UploadSession{}).Where("user_id = ? AND status IN ?", userID, []string{models.UploadStatusCreated, models.UploadStatusUploading, models.UploadStatusUploaded, models.UploadStatusImporting, models.UploadStatusFailed})
+	if group != "" {
+		query = query.Where("client_upload_uuid <> ?", group)
+	}
+	if err := query.Distinct("client_upload_uuid").Count(&count).Error; err != nil {
+		return http.StatusInternalServerError, err
+	}
+	if models.UploadLimitReached(count, global, user.Settings.UploadSessionsMax) {
+		return http.StatusBadRequest, errors.New("exceeded max upload sessions")
+	}
 	return http.StatusOK, nil
 }

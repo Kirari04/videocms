@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"runtime"
+
 	"strings"
 	"syscall"
 	"time"
@@ -139,7 +139,6 @@ func BuildServer(env config.Config, middlewareFactory *middlewares.Factory) *ech
 	}
 	app := echo.New()
 	app.Renderer = htmlTemplate
-	app.Use(middlewares.SecurityHeaders())
 
 	// global rate limiter
 	app.Use(middleware.RateLimiterWithConfig(*middlewareFactory.LimiterConfig(rate.Limit(env.RatelimitRateGlobal), env.RatelimitBurstGlobal, time.Minute*5)))
@@ -163,6 +162,7 @@ func BuildServer(env config.Config, middlewareFactory *middlewares.Factory) *ech
 
 	app.IPExtractor = echo.ExtractIPFromXFFHeader(trustOptions...)
 	app.Use(middlewares.TrustedProxyHTTPS(trustedNetworks, trustLocal))
+	app.Use(middlewares.SecurityHeaders())
 	app.HTTPErrorHandler = func(errors error, c echo.Context) {
 		code := http.StatusInternalServerError
 		if he, ok := errors.(*echo.HTTPError); ok {
@@ -244,9 +244,9 @@ func serverCORSConfig(env config.Config) middleware.CORSConfig {
 	return middleware.CORSConfig{
 		AllowOrigins:     parseCORSAllowOrigins(env.CorsAllowOrigins),
 		AllowMethods:     []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
-		AllowHeaders:     append([]string{env.CorsAllowHeaders}, tusCorsHeaders()...),
+		AllowHeaders:     append(strings.Split(env.CorsAllowHeaders, ","), tusCorsHeaders()...),
 		ExposeHeaders:    tusCorsExposeHeaders(),
-		AllowCredentials: *env.CorsAllowCredentials,
+		AllowCredentials: *env.CorsAllowCredentials && !strings.ContainsAny(env.CorsAllowOrigins, "*?"),
 		MaxAge:           7200,
 	}
 }
@@ -308,8 +308,9 @@ func tusCorsExposeHeaders() []string {
 func ServerStartFor(app *echo.Echo, host string) {
 	// Start server
 	go func() {
+		app.Server.ReadHeaderTimeout = 10 * time.Second
 		if err := app.StartH2CServer(host, &http2.Server{
-			MaxConcurrentStreams: uint32(runtime.NumGoroutine()),
+			MaxConcurrentStreams: 128,
 			MaxReadFrameSize:     1048576,
 			IdleTimeout:          10 * time.Second,
 		}); err != nil && err != http.ErrServerClosed {

@@ -1,17 +1,19 @@
 name: Discord
+on:
+  push:
+    branches: [dev, staging, master]
 
-on: 
-  - push
+permissions: {}
+
 jobs:
-  disord_test_message:
-    # Dependabot-triggered workflows cannot access repository action secrets.
+  notify:
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    name: discord commits
     steps:
-      - name: Discord Commits
-        uses: Sniddl/discord-commits@v1.6
-        with:
-          webhook: ${{ secrets.DISCORD_WEBHOOK }}
-          template: 'plain-author'
-          include-extras: true
+      - name: Notify Discord
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK" ]; then exit 0; fi
+          jq -c '{content: ("Push to " + .ref + " by " + .sender.login + " " + .compare), allowed_mentions: {parse: []}}' "$GITHUB_EVENT_PATH" |
+            curl --fail --silent --show-error --max-time 15 -H 'Content-Type: application/json' --data-binary @- "$DISCORD_WEBHOOK"

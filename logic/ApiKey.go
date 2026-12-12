@@ -21,7 +21,7 @@ func (s *Service) GenerateApiKey(userID uint, name string, expiresAt *time.Time)
 	apiKey := models.ApiKey{
 		UserID:    userID,
 		Name:      name,
-		Key:       key,
+		Key:       models.ApiKeyDigest(key),
 		Prefix:    key[:8] + "...",
 		ExpiresAt: expiresAt,
 	}
@@ -33,7 +33,7 @@ func (s *Service) GenerateApiKey(userID uint, name string, expiresAt *time.Time)
 	return http.StatusCreated, &models.CreateApiKeyResponse{
 		ID:        apiKey.ID,
 		Name:      apiKey.Name,
-		Key:       apiKey.Key,
+		Key:       key,
 		ExpiresAt: apiKey.ExpiresAt,
 	}, nil
 }

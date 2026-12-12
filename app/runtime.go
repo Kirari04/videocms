@@ -11,7 +11,6 @@ import (
 	"ch/kirari04/videocms/storage"
 	"ch/kirari04/videocms/traffic"
 
-	"github.com/patrickmn/go-cache"
 	"gorm.io/gorm"
 )
 
@@ -60,7 +59,7 @@ func (s *SnapshotStore) Replace(snapshot Snapshot) {
 type Deps struct {
 	DB               *gorm.DB
 	Snapshots        *SnapshotStore
-	Cache            *cache.Cache
+	Cache            *Cache
 	RequestGate      *RequestGate
 	Storage          *storage.Service
 	MediaCache       *mediacache.Service

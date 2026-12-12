@@ -20,13 +20,15 @@ func Web(app *echo.Echo, handlers *controllers.Handlers, middlewareFactory *midd
 		frontendCacheControl,
 	)
 
-	app.GET("/captcha/challenge", handlers.GetCaptchaChallenge)
+	authLimit := middleware.RateLimiterWithConfig(*middlewareFactory.LimiterConfig(rate.Limit(cfg.RatelimitRateAuth), cfg.RatelimitBurstAuth, 5*time.Minute))
+	app.GET("/captcha/challenge", handlers.GetCaptchaChallenge, authLimit)
 	sharedVideos := app.Group("/share-videos/:token",
 		middleware.RateLimiterWithConfig(*middlewareFactory.LimiterConfig(rate.Limit(cfg.RatelimitRateWeb), cfg.RatelimitBurstWeb, time.Minute*5)))
 	sharedVideos.GET("/:UUID", handlers.SharedVideo(handlers.PlayerController))
 	sharedVideos.GET("/:UUID/download", handlers.SharedVideo(handlers.DownloadPageController))
+	sharedVideos.GET("/:UUID/thumbnail", handlers.SharedVideo(handlers.SharedThumbnail))
 	sharedVideos.GET("/:UUID/status", handlers.SharedVideo(handlers.PlayerStatusController))
-	app.POST("/captcha/verify", handlers.VerifyCaptchaChallenge)
+	app.POST("/captcha/verify", handlers.VerifyCaptchaChallenge, authLimit)
 
 	app.GET("/v/:UUID", handlers.PlayerController,
 		middleware.RateLimiterWithConfig(*middlewareFactory.LimiterConfig(rate.Limit(cfg.RatelimitRateWeb), cfg.RatelimitBurstWeb, time.Minute*5)))

@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"ch/kirari04/videocms/models"
+	"os"
 	"strings"
 	"testing"
 )
@@ -262,5 +263,40 @@ func downloadSelectionTestLink() *models.Link {
 				},
 			},
 		},
+	}
+}
+
+func TestProgressiveCacheReusesAndEvictsOutput(t *testing.T) {
+	var cache progressiveCache
+	dir := t.TempDir()
+	prepared := 0
+	prepare := func() (string, func() error, error) {
+		prepared++
+		f, err := os.CreateTemp(dir, "media")
+		if err != nil {
+			return "", nil, err
+		}
+		f.Close()
+		return f.Name(), func() error { return os.Remove(f.Name()) }, nil
+	}
+	cache.Lock()
+	defer cache.Unlock()
+	if cache.TryLock() {
+		t.Fatal("concurrent preparations allowed")
+	}
+	var old string
+	for _, key := range []string{"a", "a", "b"} {
+		f, err := cache.open(key, prepare)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if key == "a" {
+			old = f.Name()
+		}
+		f.Close()
+	}
+	cache.timer.Stop()
+	if _, err := os.Stat(old); !os.IsNotExist(err) || prepared != 2 {
+		t.Fatalf("cache eviction %v, preparations %d", err, prepared)
 	}
 }

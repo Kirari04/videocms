@@ -9,7 +9,7 @@ import (
 )
 
 type ResetPasswordRequest struct {
-	NewPassword string `json:"new_password" validate:"required,min=8,max=250"`
+	NewPassword string `json:"new_password" validate:"required,min=8,bcryptlen"`
 }
 
 func (h *Handlers) ResetUserPassword(c echo.Context) error {

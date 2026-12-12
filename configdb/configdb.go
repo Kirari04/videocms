@@ -34,6 +34,13 @@ func loadSnapshot(db *gorm.DB, base config.Config) (app.Snapshot, error) {
 		return app.Snapshot{}, fmt.Errorf("failed to load settings: %w", res.Error)
 	}
 
+	validate := validator.New(validator.WithRequiredStructEnabled())
+	models.RegisterValidation(validate)
+	if setting.SecurityVersion == 0 {
+		upgradeSettings(&setting, validate)
+		setting.SecurityVersion = 1
+	}
+
 	env.AppName = getEnvDb(&setting.AppName, "VideoCMS")
 	env.BaseUrl = getEnvDb(&setting.BaseUrl, "http://127.0.0.1:3000")
 
@@ -54,7 +61,7 @@ func loadSnapshot(db *gorm.DB, base config.Config) (app.Snapshot, error) {
 	env.ReloadHtml = getEnvDb_bool(&setting.ReloadHtml, boolPtr(false))
 	env.EncodingEnabled = getEnvDb_bool(&setting.EncodingEnabled, boolPtr(true))
 	env.UploadEnabled = getEnvDb_bool(&setting.UploadEnabled, boolPtr(true))
-	env.RatelimitEnabled = getEnvDb_bool(&setting.RatelimitEnabled, boolPtr(false))
+	env.RatelimitEnabled = getEnvDb_bool(&setting.RatelimitEnabled, boolPtr(true))
 
 	env.RatelimitRateGlobal = getEnvDb_float64(&setting.RatelimitRateGlobal, 100)
 	env.RatelimitBurstGlobal = getEnvDb_int(&setting.RatelimitBurstGlobal, 200)
@@ -81,20 +88,17 @@ func loadSnapshot(db *gorm.DB, base config.Config) (app.Snapshot, error) {
 	if env.MaxParallelDownloadPreparations > legacyFFmpegCapacity {
 		legacyFFmpegCapacity = env.MaxParallelDownloadPreparations
 	}
-	env.MaxParallelFFmpegTasks = getEnvDb_int64(&setting.MaxParallelFFmpegTasks, legacyFFmpegCapacity)
+	env.MaxParallelFFmpegTasks = getEnvDb_int64(&setting.MaxParallelFFmpegTasks, min(legacyFFmpegCapacity, 16))
 	env.MaxFramerate = getEnvDb_int64(&setting.MaxFramerate, 60)
 
-	if setting.MaxUploadChunkSize == "" && setting.LegacyMaxUploadChunkSize != "" {
-		setting.MaxUploadChunkSize = setting.LegacyMaxUploadChunkSize
-	}
 	env.MaxUploadFilesize = getEnvDb_int64(&setting.MaxUploadFilesize, 5*1024*1024*1024) // 5gb
 	env.MaxUploadChunkSize = getEnvDb_int64(&setting.MaxUploadChunkSize, 20*1024*1024)   // 20mb
 	env.MaxUploadSessions = getEnvDb_int64(&setting.MaxUploadSessions, 10)
 	env.MaxPostSize = getEnvDb_int64(&setting.MaxPostSize, 100*1024*1024) // 100mb
 
-	env.CorsAllowHeaders = getEnvDb(&setting.CorsAllowHeaders, "*")
-	env.CorsAllowOrigins = getEnvDb(&setting.CorsAllowOrigins, "*")
-	env.CorsAllowCredentials = getEnvDb_bool(&setting.CorsAllowCredentials, boolPtr(true))
+	env.CorsAllowHeaders = getEnvDb(&setting.CorsAllowHeaders, "Authorization,Content-Type,Idempotency-Key")
+	env.CorsAllowOrigins = getEnvDb(&setting.CorsAllowOrigins, env.BaseUrl)
+	env.CorsAllowCredentials = getEnvDb_bool(&setting.CorsAllowCredentials, boolPtr(false))
 
 	env.CaptchaEnabled = getEnvDb_bool(&setting.CaptchaEnabled, boolPtr(false))
 	env.CaptchaLoginEnabled = getEnvDb_bool(&setting.CaptchaLoginEnabled, boolPtr(false))
@@ -130,6 +134,10 @@ func loadSnapshot(db *gorm.DB, base config.Config) (app.Snapshot, error) {
 	env.Hls2160pCrf = getEnvDb_int(&setting.Hls2160pCrf, 23)
 
 	env.PluginPgsServer = getEnvDb(&setting.PluginPgsServer, "http://127.0.0.1:5000")
+	env.LegacyPGSURL = ""
+	if setting.LegacyPGS {
+		env.LegacyPGSURL = env.PluginPgsServer
+	}
 	env.EnablePluginPgsServer = getEnvDb_bool(&setting.EnablePluginPgsServer, boolPtr(false))
 
 	env.DownloadEnabled = getEnvDb_bool(&setting.DownloadEnabled, boolPtr(true))
@@ -143,10 +151,10 @@ func loadSnapshot(db *gorm.DB, base config.Config) (app.Snapshot, error) {
 	env.DownloadPreparationRetentionHours = getEnvDb_int64(&setting.DownloadPreparationRetentionHours, 6)
 
 	// validate config before saving
-	validate := validator.New(validator.WithRequiredStructEnabled())
-	err := validate.Struct(&setting)
-	if err != nil {
-		return app.Snapshot{}, fmt.Errorf("invalid configuration: %w", err)
+	if err := validate.Struct(&setting); err != nil {
+		if !setting.LegacyCaptchaInvalid || !onlyCaptchaTypeInvalid(err) {
+			return app.Snapshot{}, fmt.Errorf("invalid configuration: %w", err)
+		}
 	}
 	if res := db.Save(&setting); res.Error != nil {
 		return app.Snapshot{}, fmt.Errorf("failed to save db configuration: %w", res.Error)
@@ -309,18 +317,10 @@ func getEnvDb(value *string, defaultValue string) string {
 
 func getEnvDb_bool(value *string, defaultValue *bool) *bool {
 	if value != nil && *value != "" {
-		switch *value {
-		case "true":
-			return boolPtr(true)
-		case "1":
-			return boolPtr(true)
-		case "false":
-			return boolPtr(false)
-		case "0":
-			return boolPtr(false)
-		default:
-			log.Printf("Failed to parse bool from value %q; using default", *value)
+		if parsed, err := strconv.ParseBool(*value); err == nil {
+			return boolPtr(parsed)
 		}
+		log.Printf("Failed to parse bool from value %q; using default", *value)
 	}
 	if defaultValue != nil && *defaultValue == true {
 		if value != nil {
