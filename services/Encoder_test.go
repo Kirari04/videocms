@@ -316,3 +316,14 @@ func assertNoEncodingStarted(t *testing.T, started <-chan EncodingTask) {
 	case <-time.After(75 * time.Millisecond):
 	}
 }
+
+func TestProgressWriterHandlesSplitLines(t *testing.T) {
+	var reports []float64
+	w := progressWriter{duration: 2, report: func(value float64) { reports = append(reports, value) }}
+	for _, part := range []string{"out_time_", "ms=1000000\n", "out_time_ms=N/A\nprogress=end\n"} {
+		_, _ = w.Write([]byte(part))
+	}
+	if len(reports) != 2 || reports[0] != 0.5 || reports[1] != 1 {
+		t.Fatal(reports)
+	}
+}

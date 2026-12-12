@@ -55,7 +55,7 @@ func (t *TrafficLog) BeforeCreate(_ *gorm.DB) error {
 type TrafficStatsGetValidation struct {
 	From      string `query:"from"`
 	To        string `query:"to"`
-	Points    int    `query:"points"`
+	Points    int    `query:"points" validate:"omitempty,min=1,max=500"`
 	Interval  string `query:"interval"`
 	UserID    uint   `query:"user_id"`
 	FileID    uint   `query:"file_id"`
@@ -73,7 +73,7 @@ type UploadLog struct {
 type UploadStatsGetValidation struct {
 	From   string `query:"from"`
 	To     string `query:"to"`
-	Points int    `query:"points"`
+	Points int    `query:"points" validate:"omitempty,min=1,max=500"`
 	UserID uint   `query:"user_id"`
 }
 
@@ -88,6 +88,6 @@ type EncodingLog struct {
 type EncodingStatsGetValidation struct {
 	From   string `query:"from"`
 	To     string `query:"to"`
-	Points int    `query:"points"`
+	Points int    `query:"points" validate:"omitempty,min=1,max=500"`
 	UserID uint   `query:"user_id"`
 }

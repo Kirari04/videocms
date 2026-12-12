@@ -5,13 +5,13 @@ import (
 	"ch/kirari04/videocms/helpers"
 	"ch/kirari04/videocms/models"
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -33,7 +33,7 @@ func (h *Handlers) DownloadVideoController(c echo.Context) error {
 		Stream  *bool  `validate:"omitempty,boolean" param:"STREAM"`
 	}
 	var requestValidation Request
-	if status, err := helpers.Validate(c, &requestValidation); err != nil {
+	if status, err := helpers.ValidatePath(c, &requestValidation); err != nil {
 		return c.String(status, err.Error())
 	}
 
@@ -74,42 +74,39 @@ func (h *Handlers) DownloadVideoController(c echo.Context) error {
 	if err != nil {
 		return c.String(http.StatusBadRequest, err.Error())
 	}
-	cleanupInputs, err := downloadsvc.MaterializeSelection(c.Request().Context(), h.Deps.Storage, &dbLink.File, selection)
-	if err != nil {
-		c.Logger().Errorf("Failed to materialize download inputs: %v", err)
-		return c.String(http.StatusInternalServerError, "failed to prepare download inputs")
+	// Keep at most one legacy remux and its temporary output alive per server.
+	if !h.progressiveDownload.TryLock() {
+		return c.String(http.StatusTooManyRequests, "Download busy, try a prepared download")
 	}
-	defer cleanupInputs()
-
-	if h.Deps.Storage == nil || h.Deps.Storage.Workspace() == nil {
-		return c.String(http.StatusInternalServerError, "download workspace is unavailable")
-	}
-	tmpOutput, cleanupOutput, err := h.Deps.Storage.Workspace().TempFile(
-		c.Request().Context(),
-		"stream-download",
-		"."+selection.Container,
-	)
-	if err != nil {
-		return c.String(http.StatusInternalServerError, "failed to prepare download output")
-	}
-	tmpFilePath := tmpOutput.Name()
-	if err := tmpOutput.Close(); err != nil {
-		_ = cleanupOutput()
-		return c.String(http.StatusInternalServerError, "failed to prepare download output")
-	}
-	defer cleanupOutput()
-
-	cmdArgs := downloadFFmpegArgs(selection, tmpFilePath)
-	cmd := exec.CommandContext(c.Request().Context(), "ffmpeg", cmdArgs...)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		if errors.Is(c.Request().Context().Err(), context.Canceled) {
-			return nil
+	defer h.progressiveDownload.Unlock()
+	key := hashDownloadSelection(&dbLink, selection)
+	tmpFile, err := h.progressiveDownload.open(key, func() (string, func() error, error) {
+		release := h.Deps.StorageLifecycle.ReadLock(dbLink.File.StorageID)
+		defer release()
+		ctx, cancel := context.WithTimeout(c.Request().Context(), 10*time.Minute)
+		defer cancel()
+		if h.Deps.Storage == nil || h.Deps.Storage.Workspace() == nil {
+			return "", nil, fmt.Errorf("download workspace unavailable")
 		}
-		c.Logger().Errorf("Failed to assemble download: %v: %s", err, strings.TrimSpace(string(output)))
-		return c.String(http.StatusInternalServerError, "failed to prepare download")
-	}
+		cleanupInputs, err := downloadsvc.MaterializeSelection(ctx, h.Deps.Storage, &dbLink.File, selection)
+		if err != nil {
+			return "", nil, err
+		}
+		defer cleanupInputs()
+		output, cleanup, err := h.Deps.Storage.Workspace().TempFile(ctx, "stream-download", "."+selection.Container)
+		if err != nil {
+			return "", nil, err
+		}
+		if err = output.Close(); err == nil {
+			err = exec.CommandContext(ctx, "ffmpeg", downloadFFmpegArgs(selection, output.Name())...).Run()
+		}
+		if err != nil {
+			_ = cleanup()
+			return "", nil, err
+		}
+		return output.Name(), cleanup, nil
+	})
 
-	tmpFile, err := os.Open(tmpFilePath)
 	if err != nil {
 		c.Logger().Error("Failed to open assembled download", err)
 		return c.String(http.StatusInternalServerError, "failed to open prepared download")
@@ -130,6 +127,10 @@ func (h *Handlers) DownloadVideoController(c echo.Context) error {
 
 	fileName := fmt.Sprintf("%s[%s].mp4", safeDownloadName(dbLink.Name), requestValidation.QUALITY)
 	c.Response().Header().Set("Accept-Ranges", "bytes")
+	controller := http.NewResponseController(c.Response().Writer)
+	if err := controller.SetWriteDeadline(time.Now().Add(30 * time.Minute)); err == nil {
+		defer controller.SetWriteDeadline(time.Time{})
+	}
 	http.ServeContent(c.Response(), c.Request(), fileName, time.Now(), tmpFile)
 	return nil
 }
@@ -165,4 +166,45 @@ func safeDownloadName(name string) string {
 		return "video"
 	}
 	return safe
+}
+
+// Cache only the most recent selection for range requests. The caller holds
+// the mutex until ServeContent returns so eviction never removes a live file.
+type progressiveCache struct {
+	sync.Mutex
+	key, path string
+	cleanup   func() error
+	timer     *time.Timer
+}
+
+func (p *progressiveCache) open(key string, prepare func() (string, func() error, error)) (*os.File, error) {
+	if p.key == key && p.cleanup != nil {
+		if file, err := os.Open(p.path); err == nil {
+			return file, nil
+		}
+	}
+	if p.cleanup != nil {
+		p.timer.Stop()
+		_ = p.cleanup()
+		p.cleanup = nil
+	}
+	path, cleanup, err := prepare()
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		_ = cleanup()
+		return nil, err
+	}
+	p.key, p.path, p.cleanup = key, path, cleanup
+	p.timer = time.AfterFunc(time.Minute, func() {
+		p.Lock()
+		defer p.Unlock()
+		if p.path == path && p.cleanup != nil {
+			_ = p.cleanup()
+			p.cleanup = nil
+		}
+	})
+	return file, nil
 }

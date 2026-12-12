@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/shirou/gopsutil/v3/disk"
+	"github.com/shirou/gopsutil/v4/disk"
 )
 
 type LocalStore struct {
@@ -43,7 +43,7 @@ func NewLocalStore(root string) (*LocalStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve local storage root: %w", err)
 	}
-	if err := os.MkdirAll(absRoot, 0o766); err != nil {
+	if err := os.MkdirAll(absRoot, 0o700); err != nil {
 		return nil, fmt.Errorf("create local storage root: %w", err)
 	}
 	info, err := os.Stat(absRoot)
@@ -105,7 +105,7 @@ func (s *LocalStore) Put(ctx context.Context, key Key, src io.Reader, opts PutOp
 	if err != nil {
 		return ObjectInfo{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(objectPath), 0o766); err != nil {
+	if err := os.MkdirAll(filepath.Dir(objectPath), 0o700); err != nil {
 		return ObjectInfo{}, fmt.Errorf("create object directory: %w", err)
 	}
 	tempFile, err := os.CreateTemp(filepath.Dir(objectPath), ".videocms-put-*")
@@ -130,9 +130,6 @@ func (s *LocalStore) Put(ctx context.Context, key Key, src io.Reader, opts PutOp
 	}
 	if opts.ExpectedSize != nil && written != *opts.ExpectedSize {
 		return ObjectInfo{}, fmt.Errorf("object %s size mismatch: wrote %d, expected %d", key.String(), written, *opts.ExpectedSize)
-	}
-	if err := os.Chmod(tempPath, 0o644); err != nil {
-		return ObjectInfo{}, fmt.Errorf("set object permissions: %w", err)
 	}
 	if err := os.Rename(tempPath, objectPath); err != nil {
 		return ObjectInfo{}, fmt.Errorf("publish object %s: %w", key.String(), err)

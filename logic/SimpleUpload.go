@@ -27,35 +27,22 @@ func (s *Service) SimpleUpload(parentFolderID uint, name string, file io.Reader,
 	}
 
 	// check storage quota
+	if maxSize := s.Config().MaxUploadFilesize; fileSize < 0 || (maxSize > 0 && fileSize > maxSize) {
+		return http.StatusRequestEntityTooLarge, nil, errors.New("maximum upload size exceeded")
+	}
+	file = io.LimitReader(file, fileSize+1)
 	if status, err := s.CheckStorageQuota(userID, fileSize, ""); err != nil {
 		return status, nil, err
 	}
 
 	// check upload session limit (to maintain consistency with resumable upload)
-	user, err := s.GetModelUser(userID)
-	if err != nil {
-		return http.StatusInternalServerError, nil, echo.ErrInternalServerError
+	if status, err := CheckUploadSessionLimit(s.Deps.DB, userID, "", s.Config().MaxUploadSessions); err != nil {
+		return status, nil, err
 	}
-	var activeUploadSessions int64
-	s.Deps.DB.Model(&models.UploadSession{}).
-		Where("user_id = ?", userID).
-		Where("status IN ?", []string{
-			models.UploadStatusCreated,
-			models.UploadStatusUploading,
-			models.UploadStatusUploaded,
-			models.UploadStatusImporting,
-			models.UploadStatusFailed,
-		}).
-		Distinct("client_upload_uuid").
-		Count(&activeUploadSessions)
-	if activeUploadSessions >= s.Config().MaxUploadSessions && activeUploadSessions >= user.Settings.UploadSessionsMax {
-		return http.StatusBadRequest, nil, fmt.Errorf("exceeded max upload sessions")
-	}
-
 	// create temp file
 	uploadUUID := uuid.NewString()
 	tempPath := fmt.Sprintf("%s/%s.tmp", s.Config().FolderVideoUploadsPriv, uploadUUID)
-	dst, err := os.Create(tempPath)
+	dst, err := os.OpenFile(tempPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 	if err != nil {
 		log.Printf("Failed to create temp upload file: %v", err)
 		return http.StatusInternalServerError, nil, echo.ErrInternalServerError
@@ -100,6 +87,12 @@ func (s *Service) SimpleUpload(parentFolderID uint, name string, file io.Reader,
 	status = http.StatusInternalServerError
 	if err := s.Deps.DB.Transaction(func(tx *gorm.DB) error {
 		var err error
+		if status, err = CheckUploadSessionLimit(tx, userID, "", s.Config().MaxUploadSessions); err != nil {
+			return err
+		}
+		if status, err = CheckStorageQuotaTx(tx, userID, fileSize, ""); err != nil {
+			return err
+		}
 		if status, err = ValidateFolderDestination(tx, parentFolderID, userID); err != nil {
 			return err
 		}

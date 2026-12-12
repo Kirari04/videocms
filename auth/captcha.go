@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"time"
 
-	recaptcha "github.com/dpapathanasiou/go-recaptcha"
-	"github.com/imroc/req/v3"
-	hcaptcha "github.com/kirari04/go-hcaptcha"
+	"encoding/json"
 	"github.com/labstack/echo/v4"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
 )
 
 func (s *Service) CaptchaValid(c echo.Context) (bool, error) {
@@ -17,67 +19,40 @@ func (s *Service) CaptchaValid(c echo.Context) (bool, error) {
 		return true, nil
 	}
 
+	var endpoint, field, secret string
 	switch cfg.CaptchaType {
 	case "recaptcha":
-		return s.recaptchaValidate(c)
+		endpoint, field, secret = "https://www.google.com/recaptcha/api/siteverify", "g-recaptcha-response", cfg.Captcha_Recaptcha_PrivateKey
 	case "hcaptcha":
-		return s.hcaptchaValidate(c)
+		endpoint, field, secret = "https://api.hcaptcha.com/siteverify", "h-captcha-response", cfg.Captcha_Hcaptcha_PrivateKey
 	case "turnstile":
-		return s.turnstileValidate(c)
+		endpoint, field, secret = "https://challenges.cloudflare.com/turnstile/v0/siteverify", "cf-turnstile-response", cfg.Captcha_Turnstile_PrivateKey
+	default:
+		return false, errors.New("invalid CAPTCHA provider")
 	}
-
-	return false, errors.New("invalid CaptchaType set")
-}
-
-func (s *Service) recaptchaValidate(c echo.Context) (bool, error) {
-	token, err := captchaToken(c, "g-recaptcha-response")
+	token, err := captchaToken(c, field)
 	if err != nil {
 		return false, err
 	}
-
-	recaptcha.Init(s.Config().Captcha_Recaptcha_PrivateKey)
-	return recaptcha.Confirm(c.RealIP(), token)
-}
-
-func (s *Service) hcaptchaValidate(c echo.Context) (bool, error) {
-	token, err := captchaToken(c, "h-captcha-response")
+	data := url.Values{"secret": {secret}, "remoteip": {c.RealIP()}, "response": {token}}
+	req, err := http.NewRequestWithContext(c.Request().Context(), http.MethodPost, endpoint, strings.NewReader(data.Encode()))
 	if err != nil {
 		return false, err
 	}
-
-	hcaptcha.Init(s.Config().Captcha_Hcaptcha_PrivateKey)
-	return hcaptcha.Confirm(c.RealIP(), token)
-}
-
-func (s *Service) turnstileValidate(c echo.Context) (bool, error) {
-	token, err := captchaToken(c, "cf-turnstile-response")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	res, err := captchaClient.Do(req)
 	if err != nil {
-		return false, err
+		return false, errors.New("CAPTCHA service unavailable")
 	}
-
-	client := req.C().SetTimeout(5 * time.Second)
-	var result struct {
-		Success bool `json:"success"`
+	defer res.Body.Close()
+	var result struct{ Success bool }
+	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&result) != nil {
+		return false, errors.New("CAPTCHA verification failed")
 	}
-
-	resp, err := client.R().
-		SetFormData(map[string]string{
-			"secret":   s.Config().Captcha_Turnstile_PrivateKey,
-			"response": token,
-			"remoteip": c.RealIP(),
-		}).
-		SetSuccessResult(&result).
-		Post("https://challenges.cloudflare.com/turnstile/v0/siteverify")
-
-	if err != nil {
-		return false, err
-	}
-	if !resp.IsSuccessState() {
-		return false, errors.New("failed to validate turnstile")
-	}
-
 	return result.Success, nil
 }
+
+var captchaClient = &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func captchaToken(c echo.Context, field string) (string, error) {
 	token := c.FormValue(field)

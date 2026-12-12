@@ -111,3 +111,12 @@ func TestServerCORSConfigAllowsEachConfiguredOrigin(t *testing.T) {
 		})
 	}
 }
+
+func TestCORSRequiresExplicitOriginsForCredentials(t *testing.T) {
+	enabled := true
+	for _, origins := range []string{"*", "https://app.example.test, *", "https://*.example.test", "https://?.example.test"} {
+		if serverCORSConfig(config.Config{CorsAllowOrigins: origins, CorsAllowCredentials: &enabled}).AllowCredentials {
+			t.Errorf("allowed credentials for %s", origins)
+		}
+	}
+}

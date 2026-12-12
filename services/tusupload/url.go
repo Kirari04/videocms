@@ -7,40 +7,6 @@ import (
 	"strings"
 )
 
-func canonicalTusOriginWithBaseURL(r *http.Request, rawBaseURL string) *url.URL {
-	scheme := "http"
-	host := ""
-	if r != nil {
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		if proto := firstHeaderValue(r.Header.Get("X-Forwarded-Proto")); proto == "http" || proto == "https" {
-			scheme = proto
-		}
-		host = r.Host
-		if host == "" {
-			host = r.URL.Host
-		}
-	}
-
-	baseURL := publicBaseURL(rawBaseURL)
-	if baseURL != nil {
-		if host == "" || isInternalHost(hostnameOnly(host)) || sameHostname(host, baseURL.Host) {
-			scheme = baseURL.Scheme
-			host = baseURL.Host
-		}
-	}
-
-	if host == "" {
-		return nil
-	}
-
-	return &url.URL{
-		Scheme: scheme,
-		Host:   normalizeHostPort(scheme, host),
-	}
-}
-
 func rewriteTusUploadURLWithBaseURL(r *http.Request, raw string, rawBaseURL string) string {
 	if raw == "" {
 		return raw
@@ -54,13 +20,12 @@ func rewriteTusUploadURLWithBaseURL(r *http.Request, raw string, rawBaseURL stri
 		return raw
 	}
 
-	origin := canonicalTusOriginWithBaseURL(r, rawBaseURL)
-	if origin == nil {
-		return raw
+	origin := publicBaseURL(rawBaseURL)
+	parsed.User = nil
+	parsed.Scheme, parsed.Host = "", ""
+	if origin != nil {
+		parsed.Scheme, parsed.Host = origin.Scheme, normalizeHostPort(origin.Scheme, origin.Host)
 	}
-
-	parsed.Scheme = origin.Scheme
-	parsed.Host = origin.Host
 	return parsed.String()
 }
 
@@ -115,46 +80,13 @@ func publicBaseURL(raw string) *url.URL {
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return nil
 	}
+	// Old installations often retain the loopback default behind a proxy.
+	// A relative Location keeps the client on the origin it already uses.
+	host := parsed.Hostname()
+	if strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback() {
+		return nil
+	}
 	return parsed
-}
-
-func firstHeaderValue(raw string) string {
-	if raw == "" {
-		return ""
-	}
-	first, _, _ := strings.Cut(raw, ",")
-	return strings.ToLower(strings.TrimSpace(first))
-}
-
-func hostnameOnly(hostport string) string {
-	hostport = strings.TrimSpace(hostport)
-	if hostport == "" {
-		return ""
-	}
-	if host, _, err := net.SplitHostPort(hostport); err == nil {
-		return strings.Trim(strings.ToLower(host), "[]")
-	}
-	return strings.Trim(strings.ToLower(hostport), "[]")
-}
-
-func sameHostname(left, right string) bool {
-	leftHost := hostnameOnly(left)
-	rightHost := hostnameOnly(right)
-	return leftHost != "" && rightHost != "" && leftHost == rightHost
-}
-
-func isInternalHost(host string) bool {
-	host = strings.Trim(strings.ToLower(host), "[]")
-	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return true
-	}
-	if strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".lan") {
-		return true
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
-	}
-	return !strings.Contains(host, ".")
 }
 
 func normalizeHostPort(scheme, hostport string) string {

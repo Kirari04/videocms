@@ -16,7 +16,7 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="{{ .Thumbnail}}" />
     <meta property="og:type" content="video">
-    <meta property="og:url" content="/v/{{.UUID}}">
+    <meta property="og:url" content="{{.PlayerBase}}">
     <meta property="og:video" content="{{.BaseUrl}}{{.StreamUrl}}">
     <meta property="og:video:secure_url" content="{{.BaseUrl}}{{.StreamUrl}}">
     <meta property="og:video:width" content="{{.StreamUrlWidth}}">
@@ -512,9 +512,9 @@
         <button onclick="createPlyr()">Create Plyr</button>
         <button onclick="main()">Main</button>
     </div>
-    <script src="https://cdn.plyr.io/3.7.7/plyr.js"></script>
+    <script src="https://cdn.plyr.io/3.7.7/plyr.js" integrity="sha384-sV57YHvps0pQiJksrlJI0UAjQyS4d0ZMr/DJxeZrwuujxwXPRa3zekQy9K+4a3sv" crossorigin="anonymous"></script>
     <script src="https://cdn.jsdelivr.net/npm/hls.js@1.7.3/dist/hls.min.js" integrity="sha384-cciJ0zi8d1uMKC2zJd7jvPY4HQt7W4ByUI/FlMkltvBi31aW61rcpVBhpmW8/NwX" crossorigin="anonymous"></script>
-    <script src="https://cdn.jsdelivr.net/npm/assjs@0.0.9/dist/ass.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/assjs@0.0.9/dist/ass.min.js" integrity="sha384-FjhCT7jDRElbTgTvEKQhk7E7uryRwt3VJgvuCWKkNnWwMYW8jG3GAjKiVS2Jqt3h" crossorigin="anonymous"></script>
     <script>
         // Icons
         const ICON_CHEVRON_RIGHT = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`;

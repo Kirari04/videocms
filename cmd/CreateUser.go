@@ -55,7 +55,15 @@ func CreateUser() {
 		isAdmin = true
 	}
 
-	hash, _ := helpers.HashPassword(password)
+	if len(helpers.ValidateStruct(models.UserLoginValidation{Username: username, Password: password})) > 0 {
+		fmt.Println("Username must have 3–32 characters and password at least 8 characters and at most 72 bytes")
+		os.Exit(1)
+	}
+	hash, err := helpers.HashPassword(password)
+	if err != nil {
+		fmt.Println("Password hashing failed")
+		os.Exit(1)
+	}
 	remoteDownloadEnabled := true
 	user := models.User{
 		Username: username,

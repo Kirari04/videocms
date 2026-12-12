@@ -9,6 +9,11 @@ import (
 )
 
 func (h *Handlers) UpdateFileThumbnail(c echo.Context) error {
+	limit := h.Logic.MaxLinkThumbnailUploadBytes() + (64 << 10)
+	if c.Request().ContentLength > limit {
+		return c.NoContent(http.StatusRequestEntityTooLarge)
+	}
+	c.Request().Body = http.MaxBytesReader(c.Response(), c.Request().Body, limit)
 	var validation models.LinkThumbnailValidation
 	if status, err := helpers.Validate(c, &validation); err != nil {
 		return c.String(status, err.Error())

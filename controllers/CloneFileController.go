@@ -8,6 +8,9 @@ import (
 )
 
 func (h *Handlers) CloneFile(c echo.Context) error {
+	if enabled := h.Config().UploadEnabled; enabled == nil || !*enabled {
+		return c.String(403, "Uploads are disabled")
+	}
 	// parse & validate request
 	var fileValidation models.FileCloneValidation
 	if status, err := helpers.Validate(c, &fileValidation); err != nil {

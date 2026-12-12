@@ -18,6 +18,9 @@ type Handlers struct {
 	Workers *services.WorkerGroup
 	TUS     *tusupload.Service
 
+	progressiveDownload    progressiveCache
+	loginAttempts          requestWindow
+	webhookAttempts        requestWindow
 	downloadJobCreateMu    sync.Mutex
 	remoteDownloadCreateMu sync.Mutex
 	settingsMu             sync.Mutex

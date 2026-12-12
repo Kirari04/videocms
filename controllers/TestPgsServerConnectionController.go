@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ch/kirari04/videocms/helpers"
+	"ch/kirari04/videocms/services"
 
 	"github.com/labstack/echo/v4"
 )
@@ -56,7 +57,7 @@ func (h *Handlers) TestPgsServerConnection(c echo.Context) error {
 	}
 
 	startedAt := time.Now()
-	response, err := pgsServerHTTPClient().Do(request)
+	response, err := services.DoPGSRequest(request, h.Config().LegacyPGSURL)
 	latency := time.Since(startedAt).Milliseconds()
 	if err != nil {
 		return c.JSON(http.StatusBadGateway, pgsServerConnectionResponse{
@@ -77,25 +78,13 @@ func (h *Handlers) TestPgsServerConnection(c echo.Context) error {
 func validatePgsServerURL(rawURL string) (string, error) {
 	trimmedURL := strings.TrimSpace(rawURL)
 	parsedURL, err := url.ParseRequestURI(trimmedURL)
-	if err != nil || parsedURL.Host == "" {
+	if err != nil || parsedURL.Host == "" || parsedURL.User != nil {
 		return "", fmt.Errorf("Enter a valid server URL.")
 	}
 	if parsedURL.Scheme != "http" && parsedURL.Scheme != "https" {
 		return "", fmt.Errorf("The server URL must use http or https.")
 	}
 	return parsedURL.String(), nil
-}
-
-func pgsServerHTTPClient() *http.Client {
-	return &http.Client{
-		Timeout: pgsServerConnectionTimeout,
-		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return fmt.Errorf("too many redirects")
-			}
-			return nil
-		},
-	}
 }
 
 func formatPgsServerConnectionError(err error) string {

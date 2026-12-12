@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shirou/gopsutil/v3/disk"
+	"github.com/shirou/gopsutil/v4/disk"
 )
 
 var safePurpose = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)

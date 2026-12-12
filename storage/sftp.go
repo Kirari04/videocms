@@ -460,7 +460,7 @@ func (s *SFTPStore) Check(ctx context.Context) error {
 		_ = s.Delete(context.WithoutCancel(ctx), key)
 		return fmt.Errorf("check SFTP read access: %w", err)
 	}
-	storedPayload, readErr := io.ReadAll(object.Body)
+	storedPayload, readErr := io.ReadAll(io.LimitReader(object.Body, replacementSize+1))
 	closeErr := object.Body.Close()
 	if readErr != nil || closeErr != nil || string(storedPayload) != expectedPayload {
 		_ = s.Delete(context.WithoutCancel(ctx), key)

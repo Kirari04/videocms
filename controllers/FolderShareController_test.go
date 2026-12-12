@@ -3,6 +3,8 @@ package controllers
 import (
 	"encoding/json"
 	"fmt"
+	"html/template"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -44,7 +46,7 @@ func newFolderShareFixture(t *testing.T) *folderShareFixture {
 	sqlDB, _ := db.DB()
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err := db.AutoMigrate(&models.User{}, &models.Folder{}, &models.FolderShare{}, &models.File{}, &models.Link{}, &models.Quality{}, &models.Tag{}, &models.TagLinks{}, &models.UploadSession{}, &models.UploadPart{}, &models.UploadLog{}); err != nil {
+	if err := db.AutoMigrate(&models.User{}, &models.Folder{}, &models.FolderShare{}, &models.File{}, &models.Link{}, &models.Quality{}, &models.Tag{}, &models.TagLinks{}, &models.UploadSession{}, &models.UploadPart{}, &models.UploadLog{}, &models.RemoteDownload{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := background.Migrate(db); err != nil {
@@ -170,7 +172,7 @@ func TestSharedFolderReadsAreLimitedToCurrentOwnedSubtree(t *testing.T) {
 		t.Fatalf("root response: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = f.request(http.MethodGet, fmt.Sprintf("%s?FolderID=%d", base, f.child.ID), "", 0)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "/share-videos/") || !strings.Contains(rec.Body.String(), f.link.Name) {
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), f.link.UUID) || !strings.Contains(rec.Body.String(), "/share-videos/") || !strings.Contains(rec.Body.String(), f.link.Name) {
 		t.Fatalf("child response: %d %s", rec.Code, rec.Body.String())
 	}
 	for _, id := range []uint{0, f.outside.ID} {
@@ -233,7 +235,11 @@ func TestSharePasswordSessionsInvalidateOnSettingsChange(t *testing.T) {
 	if rec := f.request(http.MethodGet, base, "", 0, cookie); !strings.Contains(rec.Body.String(), `"Locked":false`) {
 		t.Fatal("password did not unlock folder")
 	}
-	if rec := f.request(http.MethodGet, "/share-videos/"+share.Token+"/"+f.link.UUID, "", 0, cookie); rec.Code != 200 {
+	scoped := f.h.Auth.SharedVideoID(&share, f.link.ID)
+	if rec := f.request(http.MethodGet, "/share-videos/"+share.Token+"/"+f.link.UUID, "", 0, cookie); rec.Code != 303 || rec.Header().Get("Location") != "/share-videos/"+share.Token+"/"+scoped {
+		t.Fatal("legacy bookmark did not redirect to scoped player")
+	}
+	if rec := f.request(http.MethodGet, "/share-videos/"+share.Token+"/"+scoped, "", 0, cookie); rec.Code != 200 {
 		t.Fatalf("shared playback: %d", rec.Code)
 	}
 	// The same session cannot unlock a different share.
@@ -260,12 +266,13 @@ func TestSharedMediaChecksRevocationPermissionsAndFolderMoves(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			f := newFolderShareFixture(t)
 			share := f.create(t, true, false, "")
-			media, _, err := f.h.Auth.GenerateMediaToken(auth.MediaClaims{LinkUUID: f.link.UUID, ShareToken: share.Token, ShareVersion: share.AccessVersion})
+			scoped := f.h.Auth.SharedVideoID(&share, f.link.ID)
+			media, _, err := f.h.Auth.GenerateMediaToken(auth.MediaClaims{LinkUUID: scoped, ShareToken: share.Token, ShareVersion: share.AccessVersion})
 			if err != nil {
 				t.Fatal(err)
 			}
 			cookie := &http.Cookie{Name: auth.MediaCookieName, Value: media}
-			if rec := f.request(http.MethodGet, "/media/"+f.link.UUID, "", 0, cookie); rec.Code != 200 {
+			if rec := f.request(http.MethodGet, "/media/"+scoped, "", 0, cookie); rec.Code != 200 {
 				t.Fatalf("initial media: %d", rec.Code)
 			}
 			switch change {
@@ -284,7 +291,7 @@ func TestSharedMediaChecksRevocationPermissionsAndFolderMoves(t *testing.T) {
 			case "expire":
 				f.h.Deps.DB.Model(&share).Update("expires_at", time.Now().Add(-time.Minute))
 			}
-			if rec := f.request(http.MethodGet, "/media/"+f.link.UUID, "", 0, cookie); rec.Code != 403 {
+			if rec := f.request(http.MethodGet, "/media/"+scoped, "", 0, cookie); rec.Code != 403 {
 				t.Fatalf("stale media accepted: %d", rec.Code)
 			}
 		})
@@ -311,12 +318,13 @@ func TestShareCaptchaFailsClosedWhenServerCaptchaIsDisabled(t *testing.T) {
 func TestProtectedSharedMediaRequiresCurrentVisitorSession(t *testing.T) {
 	f := newFolderShareFixture(t)
 	share := f.create(t, true, false, "secret")
-	mediaToken, _, err := f.h.Auth.GenerateMediaToken(auth.MediaClaims{LinkUUID: f.link.UUID, ShareToken: share.Token, ShareVersion: share.AccessVersion})
+	scoped := f.h.Auth.SharedVideoID(&share, f.link.ID)
+	mediaToken, _, err := f.h.Auth.GenerateMediaToken(auth.MediaClaims{LinkUUID: scoped, ShareToken: share.Token, ShareVersion: share.AccessVersion})
 	if err != nil {
 		t.Fatal(err)
 	}
 	media := &http.Cookie{Name: auth.MediaCookieName, Value: mediaToken}
-	path := "/media/" + f.link.UUID
+	path := "/media/" + scoped
 	if rec := f.request(http.MethodGet, path, "", 0, media); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("media token bypassed share session: %d", rec.Code)
 	}
@@ -331,5 +339,93 @@ func TestProtectedSharedMediaRequiresCurrentVisitorSession(t *testing.T) {
 	session.Value += "invalid"
 	if rec := f.request(http.MethodGet, path, "", 0, media, session); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("invalid visitor session accepted: %d", rec.Code)
+	}
+}
+
+func TestShareStatusUsesOnlyShareHandle(t *testing.T) {
+	f := newFolderShareFixture(t)
+	if err := f.h.Deps.DB.AutoMigrate(&models.Subtitle{}, &models.Audio{}); err != nil {
+		t.Fatal(err)
+	}
+	share := f.create(t, true, false, "")
+	other := f.create(t, true, false, "")
+	handle := f.h.Auth.SharedVideoID(&share, f.link.ID)
+	f.e.GET("/share-videos/:token/:UUID/status", f.h.SharedVideo(f.h.PlayerStatusController))
+	for _, body := range []string{"", "{"} {
+		rec := f.request("GET", "/share-videos/"+share.Token+"/"+handle+"/status", body, 0)
+		if rec.Code != 200 || strings.Contains(rec.Body.String(), f.link.UUID) || !strings.Contains(rec.Body.String(), handle) {
+			t.Fatalf("status: %d %s", rec.Code, rec.Body)
+		}
+	}
+	if rec := f.request("GET", "/share-videos/"+other.Token+"/"+handle+"/status", "", 0); rec.Code != 404 {
+		t.Fatal("identifier reused across shares")
+	}
+}
+
+func TestDeletedLinkRevokesDirectMedia(t *testing.T) {
+	f := newFolderShareFixture(t)
+	token, _, err := f.h.Auth.GenerateMediaToken(auth.MediaClaims{LinkUUID: f.link.UUID, UserID: f.owner.ID, FileID: f.link.FileID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := &http.Cookie{Name: auth.MediaCookieName, Value: token}
+	get := func() int { return f.request("GET", "/media/"+f.link.UUID, "", 0, cookie).Code }
+	if get() != 200 {
+		t.Fatal("live link rejected")
+	}
+	if err := f.h.Deps.DB.Delete(&f.link).Error; err != nil {
+		t.Fatal(err)
+	}
+	if get() != 403 {
+		t.Fatal("deleted link accepted")
+	}
+}
+
+type sharePlayerRenderer struct{ *template.Template }
+
+func (r sharePlayerRenderer) Render(w io.Writer, name string, data any, _ echo.Context) error {
+	return r.ExecuteTemplate(w, name, data)
+}
+
+func TestSharePlayerKeepsDirectLinkPrivate(t *testing.T) {
+	f := newFolderShareFixture(t)
+	if err := f.h.Deps.DB.AutoMigrate(&models.Subtitle{}, &models.Audio{}, &models.Webhook{}); err != nil {
+		t.Fatal(err)
+	}
+	f.e.Renderer = sharePlayerRenderer{template.Must(template.ParseGlob("../views/*.html"))}
+	f.e.GET("/share-videos/:token/:UUID", f.h.SharedVideo(f.h.PlayerController))
+	share := f.create(t, true, false, "")
+	handle := f.h.Auth.SharedVideoID(&share, f.link.ID)
+	base := "/share-videos/" + share.Token + "/"
+	for _, v2 := range []bool{false, true} {
+		cfg := f.h.Config()
+		cfg.PlayerV2Enabled = &v2
+		f.h.Deps.Snapshots.Replace(app.Snapshot{Config: cfg})
+		rec := f.request("GET", base+handle, "", 0)
+		if rec.Code != 200 || strings.Contains(rec.Body.String(), f.link.UUID) || !strings.Contains(rec.Body.String(), handle) {
+			t.Fatalf("shared player v2=%v returned %d or exposed a direct link", v2, rec.Code)
+		}
+		found := false
+		for _, cookie := range rec.Result().Cookies() {
+			if cookie.Name == auth.MediaCookieName && strings.Contains(cookie.Path, handle) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("missing share-scoped media cookie")
+		}
+	}
+	f.e.GET("/share-videos/:token/:UUID/download", f.h.SharedVideo(f.h.DownloadPageController))
+	for _, suffix := range []string{"", "/download"} {
+		rec := f.request("GET", base+f.link.UUID+suffix, "", 0)
+		if rec.Code != 303 || rec.Header().Get("Location") != base+handle+suffix || len(rec.Result().Cookies()) != 0 || strings.Contains(rec.Body.String(), f.link.UUID) {
+			t.Fatalf("unsafe bookmark migration: %d", rec.Code)
+		}
+	}
+	if err := f.h.Deps.DB.Model(&f.link).Update("parent_folder_id", f.outside.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.request("GET", base+f.link.UUID, "", 0); rec.Code != 404 || rec.Header().Get("Location") != "" {
+		t.Fatal("bookmark allowed access after move")
 	}
 }

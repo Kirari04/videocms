@@ -31,7 +31,8 @@ func (s *Service) GetTrafficStats(from time.Time, to time.Time, points int, user
 	}
 
 	duration := to.Sub(from)
-	if duration <= 0 || points <= 0 {
+	points = min(points, 500)
+	if duration <= 0 || duration > 100*366*24*time.Hour || points <= 0 {
 		return result, nil
 	}
 
@@ -104,7 +105,8 @@ func (s *Service) GetUploadStats(from time.Time, to time.Time, points int, userI
 	}
 
 	duration := to.Sub(from)
-	if duration <= 0 || points <= 0 {
+	points = min(points, 500)
+	if duration <= 0 || duration > 100*366*24*time.Hour || points <= 0 {
 		return result, nil
 	}
 
@@ -171,7 +173,8 @@ func (s *Service) GetEncodingStats(from time.Time, to time.Time, points int, use
 	}
 
 	duration := to.Sub(from)
-	if duration <= 0 || points <= 0 {
+	points = min(points, 500)
+	if duration <= 0 || duration > 100*366*24*time.Hour || points <= 0 {
 		return result, nil
 	}
 
@@ -254,7 +257,11 @@ func (s *Service) GetTopTraffic(from time.Time, to time.Time, userID uint, limit
 
 		for i := range results {
 			var link models.Link
-			if err := s.Deps.DB.Where("file_id = ?", results[i].ID).First(&link).Error; err == nil {
+			lookup := s.Deps.DB.Where("file_id = ?", results[i].ID)
+			if userID != 0 {
+				lookup = lookup.Where("user_id = ?", userID)
+			}
+			if err := lookup.First(&link).Error; err == nil {
 				results[i].Name = link.Name
 			} else {
 				results[i].Name = "Unknown File"
@@ -311,7 +318,11 @@ func (s *Service) GetTopUpload(from time.Time, to time.Time, userID uint, limit 
 
 		for i := range results {
 			var link models.Link
-			if err := s.Deps.DB.Where("file_id = ?", results[i].ID).First(&link).Error; err == nil {
+			lookup := s.Deps.DB.Where("file_id = ?", results[i].ID)
+			if userID != 0 {
+				lookup = lookup.Where("user_id = ?", userID)
+			}
+			if err := lookup.First(&link).Error; err == nil {
 				results[i].Name = link.Name
 			} else {
 				results[i].Name = "Unknown File"
@@ -367,7 +378,11 @@ func (s *Service) GetTopEncoding(from time.Time, to time.Time, userID uint, limi
 		}
 		for i := range results {
 			var link models.Link
-			if err := s.Deps.DB.Where("file_id = ?", results[i].ID).First(&link).Error; err == nil {
+			lookup := s.Deps.DB.Where("file_id = ?", results[i].ID)
+			if userID != 0 {
+				lookup = lookup.Where("user_id = ?", userID)
+			}
+			if err := lookup.First(&link).Error; err == nil {
 				results[i].Name = link.Name
 			} else {
 				results[i].Name = "Unknown File"
@@ -422,7 +437,11 @@ func (s *Service) GetTopStorage(userID uint, limit int, mode string) ([]TopTraff
 
 		for i := range results {
 			var link models.Link
-			if err := s.Deps.DB.Where("file_id = ?", results[i].ID).First(&link).Error; err == nil {
+			lookup := s.Deps.DB.Where("file_id = ?", results[i].ID)
+			if userID != 0 {
+				lookup = lookup.Where("user_id = ?", userID)
+			}
+			if err := lookup.First(&link).Error; err == nil {
 				results[i].Name = link.Name
 			} else {
 				results[i].Name = "Orphaned File"

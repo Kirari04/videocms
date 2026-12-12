@@ -36,16 +36,22 @@ func (h *Handlers) UpdateUserSettingsController(c echo.Context) error {
 
 	// if new password is set, update it
 	if validater.NewPassword != nil {
+		if !helpers.CheckPasswordHash(validater.CurrentPassword, user.Hash) {
+			return c.String(http.StatusForbidden, "Incorrect current password")
+		}
 		// hash the new password
 		rawhash, err := helpers.HashPassword(*validater.NewPassword)
 		if err != nil {
 			log.Println("Failed to hash new password", err)
 			return c.NoContent(http.StatusInternalServerError)
 		}
-		res := h.Deps.DB.Model(&models.User{}).Where("id = ?", userId).Updates(map[string]any{
+		res := h.Deps.DB.Model(&models.User{}).Where("id = ? AND hash = ?", userId, user.Hash).Updates(map[string]any{
 			"hash": rawhash, "session_version": gorm.Expr("COALESCE(session_version, 0) + 1"),
 		})
-		if res.Error != nil || res.RowsAffected == 0 {
+		if res.Error == nil && res.RowsAffected == 0 {
+			return c.NoContent(http.StatusConflict)
+		}
+		if res.Error != nil {
 			log.Println("Failed to update user password", res.Error)
 			return c.NoContent(http.StatusInternalServerError)
 		}

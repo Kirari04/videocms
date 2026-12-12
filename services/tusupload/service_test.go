@@ -95,7 +95,7 @@ func setupTusTest(t *testing.T) tusTestEnv {
 		&models.Link{},
 		&models.UploadSession{},
 		&models.UploadPart{},
-		&models.UploadLog{},
+		&models.UploadLog{}, &models.RemoteDownload{},
 		&models.ApiKey{},
 		&models.ApiKeyAuditLog{},
 	); err != nil {
@@ -237,12 +237,12 @@ func TestTusCreateUsesUpdatedMaxUploadFilesize(t *testing.T) {
 	}
 }
 
-func TestRewriteTusUploadURLUsesForwardedHTTPS(t *testing.T) {
+func TestRewriteTusUploadURLIgnoresUntrustedForwardedHTTPS(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "http://videocms.senpai.one/api/uploads", nil)
 	req.Header.Set("X-Forwarded-Proto", "https,http")
 
 	got := rewriteTusUploadURLWithBaseURL(req, "http://videocms.senpai.one/api/uploads/upload-id", "")
-	want := "https://videocms.senpai.one/api/uploads/upload-id"
+	want := "/api/uploads/upload-id"
 	if got != want {
 		t.Fatalf("expected %q, got %q", want, got)
 	}
@@ -274,7 +274,7 @@ func TestRewriteTusUploadURLIgnoresForwardedHost(t *testing.T) {
 	req.Header.Set("X-Forwarded-Host", "evil.example")
 
 	got := rewriteTusUploadURLWithBaseURL(req, "http://videocms.senpai.one/api/uploads/upload-id", "")
-	want := "https://videocms.senpai.one/api/uploads/upload-id"
+	want := "/api/uploads/upload-id"
 	if got != want {
 		t.Fatalf("expected %q, got %q", want, got)
 	}
@@ -285,13 +285,13 @@ func TestRewriteTusUploadConcatHeader(t *testing.T) {
 	req.Header.Set("X-Forwarded-Proto", "https")
 
 	got := rewriteTusUploadConcatHeaderWithBaseURL(req, "final;http://videocms.senpai.one/api/uploads/one http://videocms.senpai.one/api/uploads/two", "")
-	want := "final;https://videocms.senpai.one/api/uploads/one https://videocms.senpai.one/api/uploads/two"
+	want := "final;/api/uploads/one /api/uploads/two"
 	if got != want {
 		t.Fatalf("expected %q, got %q", want, got)
 	}
 }
 
-func TestTusCreateLocationUsesForwardedHTTPS(t *testing.T) {
+func TestTusCreateLocationIgnoresUntrustedForwardedHTTPS(t *testing.T) {
 	env := setupTusTest(t)
 
 	req := httptest.NewRequest(http.MethodPost, "http://videocms.senpai.one/api/uploads", nil)
@@ -306,8 +306,8 @@ func TestTusCreateLocationUsesForwardedHTTPS(t *testing.T) {
 		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
 	}
 	location := rec.Header().Get("Location")
-	if !strings.HasPrefix(location, "https://videocms.senpai.one/api/uploads/") {
-		t.Fatalf("expected HTTPS public Location, got %q", location)
+	if !strings.HasPrefix(location, "/api/uploads/") {
+		t.Fatalf("expected relative Location, got %q", location)
 	}
 	waitForTusStoragePath(t, env, path.Base(location))
 }
@@ -685,10 +685,10 @@ func TestCheckStorageQuotaUsesQuotaBytesAndCanExcludeClientGroup(t *testing.T) {
 		t.Fatalf("create upload sessions: %v", err)
 	}
 
-	if status, err := env.svc.checkStorageQuota(env.user.ID, 40, currentGroup); err != nil || status != http.StatusOK {
+	if status, err := env.svc.Logic.CheckStorageQuota(env.user.ID, 40, currentGroup); err != nil || status != http.StatusOK {
 		t.Fatalf("expected quota check excluding current group to pass, status=%d err=%v", status, err)
 	}
-	if status, err := env.svc.checkStorageQuota(env.user.ID, 40, ""); err == nil || status != http.StatusForbidden {
+	if status, err := env.svc.Logic.CheckStorageQuota(env.user.ID, 40, ""); err == nil || status != http.StatusForbidden {
 		t.Fatalf("expected quota check including current group to fail with 403, status=%d err=%v", status, err)
 	}
 }
@@ -1002,4 +1002,31 @@ func (r *unexpectedEOFReadCloser) Read(p []byte) (int, error) {
 
 func (r *unexpectedEOFReadCloser) Close() error {
 	return nil
+}
+
+func TestUploadPathsAndOrigins(t *testing.T) {
+	id := uuid.NewString()
+	for _, suffix := range []string{"sessions/../" + id, "x/finalize/../../" + id, id + "/../" + id, "a%2fb", id + "/", id + "%5cother", "%2e%2e/" + id} {
+		req := httptest.NewRequest(http.MethodHead, BasePath+suffix, nil)
+		if _, ok := uploadIDFromPath(req.URL.Path); ok {
+			t.Errorf("accepted noncanonical resource %q", suffix)
+		}
+	}
+	if got, ok := uploadIDFromPath(BasePath + id); !ok || got != id {
+		t.Fatal("valid upload rejected")
+	}
+	req := httptest.NewRequest(http.MethodPost, "http://untrusted.example/api/uploads", nil)
+	req.Header.Set("X-Forwarded-Proto", "http")
+	if got := rewriteTusUploadURLWithBaseURL(req, "http://untrusted.example"+BasePath+id, "https://media.example"); got != "https://media.example"+BasePath+id {
+		t.Fatal(got)
+	}
+}
+
+func TestLegacyLoopbackBaseURLKeepsTusOnClientOrigin(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "http://internal/api/uploads", nil)
+	for _, base := range []string{"http://127.0.0.1:3000", "http://localhost:3000", "http://[::1]:3000"} {
+		if got := rewriteTusUploadURLWithBaseURL(req, "http://internal/api/uploads/id", base); got != "/api/uploads/id" {
+			t.Errorf("legacy base %s returned %q", base, got)
+		}
+	}
 }

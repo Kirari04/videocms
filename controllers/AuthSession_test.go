@@ -20,7 +20,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/labstack/echo/v4"
-	"github.com/patrickmn/go-cache"
+
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -49,7 +49,7 @@ func TestSessionRevocationBoundaries(t *testing.T) {
 			case "password reset":
 				sessionUserMutation(t, h.ResetUserPassword, user.ID, `{"new_password":"replacement-password"}`)
 			case "self password change":
-				req := httptest.NewRequest(http.MethodPost, "/api/user/settings", strings.NewReader(`{"NewPassword":"replacement-password"}`))
+				req := httptest.NewRequest(http.MethodPost, "/api/user/settings", strings.NewReader(`{"CurrentPassword":"original-password","NewPassword":"replacement-password"}`))
 				req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 				rec := httptest.NewRecorder()
 				c := echo.New().NewContext(req, rec)
@@ -76,30 +76,32 @@ func TestSessionRevocationBoundaries(t *testing.T) {
 
 func TestDeletedAPIKeyOwnerRejectedAtEveryBoundary(t *testing.T) {
 	h, user := newSessionHandlers(t)
-	key := models.ApiKey{UserID: user.ID, Key: "ak_live-owner", Name: "test"}
+	rawKey := "ak_live-owner"
+	key := models.ApiKey{UserID: user.ID, Key: models.ApiKeyDigest(rawKey), Name: "test"}
 	if err := h.Deps.DB.Create(&key).Error; err != nil {
 		t.Fatal(err)
 	}
-	assertSessionBoundariesWithoutRefresh(t, h, key.Key, false)
+	assertSessionBoundariesWithoutRefresh(t, h, rawKey, false)
 	if status, err := h.Logic.ResetUserPassword(uint64(user.ID), "replacement-password"); err != nil || status != http.StatusOK {
 		t.Fatalf("reset: %d %v", status, err)
 	}
 	// API keys have their own lifetime and survive JWT password revocation.
-	assertSessionBoundariesWithoutRefresh(t, h, key.Key, false)
+	assertSessionBoundariesWithoutRefresh(t, h, rawKey, false)
 	if err := h.Deps.DB.Delete(&user).Error; err != nil {
 		t.Fatal(err)
 	}
-	assertSessionBoundariesWithoutRefresh(t, h, key.Key, true)
+	assertSessionBoundariesWithoutRefresh(t, h, rawKey, true)
 	if err := h.Deps.DB.Unscoped().Delete(&user).Error; err != nil {
 		t.Fatal(err)
 	}
-	assertSessionBoundariesWithoutRefresh(t, h, key.Key, true)
+	assertSessionBoundariesWithoutRefresh(t, h, rawKey, true)
 }
 
 func TestServerLogoutRevokesEveryJWTConsumerAndKeepsAPIKeys(t *testing.T) {
 	h, user := newSessionHandlers(t)
 	token := legacySessionToken(t, h, user)
-	key := models.ApiKey{UserID: user.ID, Key: "ak_session-logout-control", Name: "test"}
+	rawKey := "ak_session-logout-control"
+	key := models.ApiKey{UserID: user.ID, Key: models.ApiKeyDigest(rawKey), Name: "test"}
 	if err := h.Deps.DB.Create(&key).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +114,7 @@ func TestServerLogoutRevokesEveryJWTConsumerAndKeepsAPIKeys(t *testing.T) {
 		}
 	}
 	assertSessionBoundaries(t, h, token, true)
-	assertSessionBoundariesWithoutRefresh(t, h, key.Key, false)
+	assertSessionBoundariesWithoutRefresh(t, h, rawKey, false)
 }
 
 func TestConcurrentSessionRevocationsDoNotLoseVersion(t *testing.T) {
@@ -189,13 +191,13 @@ func TestStaleUserWritesPreserveConcurrentRevocation(t *testing.T) {
 				wantVersion = 2
 				sessionUserMutation(t, h.ResetUserPassword, user.ID, `{"new_password":"replacement-password"}`)
 			case "self password change":
-				wantVersion = 2
-				req := httptest.NewRequest(http.MethodPost, "/api/user/settings", strings.NewReader(`{"NewPassword":"replacement-password"}`))
+				wantVersion = 1
+				req := httptest.NewRequest(http.MethodPost, "/api/user/settings", strings.NewReader(`{"CurrentPassword":"original-password","NewPassword":"replacement-password"}`))
 				req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 				rec := httptest.NewRecorder()
 				c := echo.New().NewContext(req, rec)
 				c.Set("UserID", user.ID)
-				if err := h.UpdateUserSettingsController(c); err != nil || rec.Code != http.StatusOK {
+				if err := h.UpdateUserSettingsController(c); err != nil || rec.Code != http.StatusConflict {
 					t.Fatalf("self password change: %d %v", rec.Code, err)
 				}
 			}
@@ -276,7 +278,7 @@ func newSessionHandlers(t *testing.T) (*Handlers, models.User) {
 		t.Fatal(err)
 	}
 	captcha := false
-	deps := &app.Deps{DB: db, Cache: cache.New(time.Minute, time.Minute), Snapshots: app.NewSnapshotStore(app.Snapshot{Config: config.Config{
+	deps := &app.Deps{DB: db, Cache: &app.Cache{}, Snapshots: app.NewSnapshotStore(app.Snapshot{Config: config.Config{
 		JwtSecretKey: "session-secret", CaptchaLoginEnabled: &captcha, FolderVideoUploadsPriv: t.TempDir(),
 	}})}
 	a := auth.NewService(deps)
@@ -326,7 +328,7 @@ func assertSessionBoundariesWithoutRefresh(t *testing.T, h *Handlers, token stri
 			t.Errorf("%s status = %d, want %d", name, rec.Code, want)
 		}
 	}
-	req := httptest.NewRequest(http.MethodHead, tusupload.BasePath+"missing-upload", nil)
+	req := httptest.NewRequest(http.MethodHead, tusupload.BasePath+"67a677fc-739c-4ec1-ad22-541e073dd182", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Tus-Resumable", "1.0.0")
 	rec := httptest.NewRecorder()
@@ -367,4 +369,112 @@ func sessionLogin(t *testing.T, h *Handlers, username, password string) string {
 		t.Fatalf("login response: %v %s", err, rec.Body.String())
 	}
 	return body.Token
+}
+
+func TestBrowserSessionKeepsJWTInCookie(t *testing.T) {
+	h, _ := newSessionHandlers(t)
+	req := httptest.NewRequest("POST", "https://cms.example/api/auth/login", strings.NewReader("username=tester&password=original-password"))
+	req.Header.Set("X-VideoCMS-Session", "cookie")
+	req.Header.Set("Content-Type", echo.MIMEApplicationForm)
+	rec := httptest.NewRecorder()
+	if err := h.AuthLogin(echo.New().NewContext(req, rec)); err != nil || rec.Code != 200 {
+		t.Fatalf("login %d %v", rec.Code, err)
+	}
+	var body struct{ Token string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	cookie := rec.Result().Cookies()[0]
+	if !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteLaxMode || cookie.Path != "/api" || body.Token != auth.BrowserProof(cookie.Value) || strings.Contains(rec.Body.String(), cookie.Value) {
+		t.Fatal("unsafe browser session")
+	}
+	for _, tc := range []struct {
+		site, proof string
+		want        int
+	}{{"same-origin", body.Token, 200}, {"same-origin", "", 403}, {"same-origin", "csrf_unknown", 403}, {"cross-site", body.Token, 403}} {
+		req := httptest.NewRequest("GET", "https://cms.example/api/auth/check", nil)
+		req.AddCookie(cookie)
+		req.Header.Set("Sec-Fetch-Site", tc.site)
+		req.Header.Set("Authorization", "Bearer "+tc.proof)
+		rec := httptest.NewRecorder()
+		if err := h.AuthCheck(echo.New().NewContext(req, rec)); err != nil || rec.Code != tc.want {
+			t.Errorf("site=%s response %d %v", tc.site, rec.Code, err)
+		}
+	}
+}
+
+func TestAdminKeyOnlyGrantsAccountAccess(t *testing.T) {
+	h, user := newSessionHandlers(t)
+	_, key, err := h.Logic.GenerateApiKey(user.ID, "example", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved models.ApiKey
+	if err := h.Deps.DB.First(&saved, key.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if key.Key == saved.Key || saved.Key != models.ApiKeyDigest(key.Key) {
+		t.Fatal("API key was not hashed")
+	}
+	guard := middlewares.NewFactory(h.Deps, h.Auth).AuthMiddleware()(func(c echo.Context) error {
+		if c.Get("Admin") != false || c.Get("UserID") != user.ID {
+			t.Fatal("invalid API key privileges")
+		}
+		return c.NoContent(http.StatusOK)
+	})
+	if rec := sessionRequest(t, guard, key.Key); rec.Code != 200 {
+		t.Fatal(rec.Code)
+	}
+	if rec := sessionRequest(t, guard, saved.Key); rec.Code != 403 {
+		t.Fatal("stored digest accepted")
+	}
+}
+
+func TestSelfPasswordChangeRequiresCurrentPassword(t *testing.T) {
+	h, user := newSessionHandlers(t)
+	for _, password := range []string{"", "wrong-password", strings.Repeat("ü", 37)} {
+		payload, _ := json.Marshal(map[string]string{"CurrentPassword": password, "NewPassword": "replacement-password"})
+		req := httptest.NewRequest("PUT", "/api/account/settings", strings.NewReader(string(payload)))
+		req.Header.Set("Content-Type", echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := echo.New().NewContext(req, rec)
+		c.Set("UserID", user.ID)
+		if err := h.UpdateUserSettingsController(c); err != nil || rec.Code != 400 && rec.Code != 403 {
+			t.Fatalf("change: %d %v", rec.Code, err)
+		}
+	}
+}
+
+func TestLegacySessionUpgradePreservesExpiryAndRevocation(t *testing.T) {
+	h, user := newSessionHandlers(t)
+	expires := time.Now().Add(time.Hour).Truncate(time.Second)
+	token, _, err := h.Auth.GenerateTimeJWT(user, expires)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(site string, want int) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "https://cms.example/api/auth/check", nil)
+		req.Header.Set("X-VideoCMS-Session", "cookie")
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Sec-Fetch-Site", site)
+		rec := httptest.NewRecorder()
+		if err := h.AuthCheck(echo.New().NewContext(req, rec)); err != nil || rec.Code != want {
+			t.Fatalf("check: %d %v", rec.Code, err)
+		}
+		if want != 200 && len(rec.Result().Cookies()) != 0 {
+			t.Fatal("invalid migration set cookies")
+		}
+		return rec
+	}
+	check("cross-site", 403)
+	rec := check("same-origin", 200)
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 2 || cookies[0].Name != auth.BrowserCookie || !cookies[0].HttpOnly || !cookies[0].Secure || !cookies[0].Expires.Equal(expires) ||
+		cookies[1].Name != "token" || cookies[1].MaxAge >= 0 || !strings.Contains(rec.Body.String(), auth.BrowserProof(token)) || strings.Contains(rec.Body.String(), token) {
+		t.Fatal("legacy sign-in was not safely converted")
+	}
+	if err := h.Deps.DB.Model(&user).Update("session_version", user.SessionVersion+1).Error; err != nil {
+		t.Fatal(err)
+	}
+	check("same-origin", 403)
 }

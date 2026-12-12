@@ -92,6 +92,9 @@ func (h *Handlers) createRemoteDownload(c echo.Context, responseStatus int) erro
 		}
 	}
 	if missing > 0 {
+		if status, err := h.Logic.CheckStorageQuota(userId, 1, ""); err != nil {
+			return c.String(status, err.Error())
+		}
 		var currentCount int64
 		if err := h.Deps.DB.Model(&models.RemoteDownload{}).Where("user_id = ? AND status IN ?", userId, models.ActiveRemoteDownloadStatuses()).Count(&currentCount).Error; err != nil {
 			return c.String(http.StatusInternalServerError, "Failed to inspect download queue")
@@ -319,6 +322,8 @@ func parseRemoteDownloadID(c echo.Context) (uint, error) {
 }
 
 func (h *Handlers) retryRemoteDownload(userID uint, downloadID uint) (*models.RemoteDownload, int, error) {
+	h.remoteDownloadCreateMu.Lock()
+	defer h.remoteDownloadCreateMu.Unlock()
 	if !h.globalRemoteDownloadsEnabled() {
 		return nil, http.StatusServiceUnavailable, errors.New("remote downloads are disabled")
 	}
@@ -346,6 +351,9 @@ func (h *Handlers) retryRemoteDownload(userID uint, downloadID uint) (*models.Re
 	if currentCount+1 > int64(user.Settings.EffectiveMaxRemoteDownloads()) {
 		return nil, http.StatusTooManyRequests, errors.New("queue limit reached")
 	}
+	if status, err := h.Logic.CheckStorageQuota(userID, 1, ""); err != nil {
+		return nil, status, err
+	}
 	if err := validateRemoteDownloadURLs([]string{download.Url}); err != nil {
 		return nil, http.StatusBadRequest, err
 	}
@@ -367,6 +375,7 @@ func (h *Handlers) retryRemoteDownload(userID uint, downloadID uint) (*models.Re
 		"link_uuid":           "",
 		"file_id":             0,
 		"bytes_downloaded":    0,
+		"reserved_bytes":      0,
 		"total_size":          0,
 		"duration":            0,
 		"started_at":          nil,
