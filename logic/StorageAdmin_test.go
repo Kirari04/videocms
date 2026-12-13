@@ -617,6 +617,16 @@ func TestMountedStorageLocationMustBeDetachedBeforeEdit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Model(&mount).Update("mounted", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	changed := StorageMountInput{Name: mount.Name, Provider: mount.Provider, Configuration: json.RawMessage(`{"bucket":"replacement","region":"us-east-1"}`)}
+	if err := service.TestStorageMount(context.Background(), mount.ID, changed); err == nil || !strings.Contains(err.Error(), "new credentials") {
+		t.Fatalf("reused secrets in test: %v", err)
+	}
+	if _, err := service.UpdateStorageMount(context.Background(), mount.ID, changed); err == nil || !strings.Contains(err.Error(), "new credentials") {
+		t.Fatalf("reused secrets on detached update: %v", err)
+	}
 	if configuration.Bucket != "media" {
 		t.Fatalf("mounted bucket changed to %q", configuration.Bucket)
 	}

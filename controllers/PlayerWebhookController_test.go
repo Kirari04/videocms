@@ -21,6 +21,11 @@ func (f webhookTransport) RoundTrip(r *http.Request) (*http.Response, error) { r
 
 func TestPlayerWebhooksStayServerSideAndOwnerScoped(t *testing.T) {
 	h, user := newSessionHandlers(t)
+	user.Settings.WebhooksEnabled = true
+	user.Settings.WebhooksMax = 2
+	if err := h.Deps.DB.Save(&user).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := h.Deps.DB.AutoMigrate(&models.Link{}, &models.Webhook{}); err != nil {
 		t.Fatal(err)
 	}
@@ -88,8 +93,17 @@ func TestPlayerWebhooksStayServerSideAndOwnerScoped(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("invalid requests caused %d outgoing calls", calls)
 	}
+	if rec := run(hook.ID, `{"position":15.4,"value":"john"}`, true); rec.Code != 204 {
+		t.Fatalf("second webhook: %d", rec.Code)
+	}
+	if rec := run(hook.ID, `{"position":15.4}`, true); rec.Code != 429 || calls != 2 {
+		t.Fatalf("RPM check: %d, calls: %d", rec.Code, calls)
+	}
 	// Use the real guarded client for local, DNS-resolved and reserved targets.
 	h.webhookHTTPClient = nil
+	if err := h.Deps.DB.Model(&hook).Update("rpm", 60).Error; err != nil {
+		t.Fatal(err)
+	}
 	for _, target := range []string{"http://127.0.0.1/", "http://localhost/", "http://100.64.0.1/", "http://[::ffff:100.64.0.1]/", "http://198.18.0.1/"} {
 		if err := h.Deps.DB.Model(&hook).Update("url", target).Error; err != nil {
 			t.Fatal(err)
@@ -97,5 +111,19 @@ func TestPlayerWebhooksStayServerSideAndOwnerScoped(t *testing.T) {
 		if rec := run(hook.ID, `{"position":15.4}`, true); rec.Code != http.StatusBadGateway {
 			t.Fatalf("blocked target %s got %d", target, rec.Code)
 		}
+	}
+}
+
+func TestPlayerWebhookRejectsFormPosts(t *testing.T) {
+	h, _ := newSessionHandlers(t)
+	req := httptest.NewRequest("POST", "/", strings.NewReader("position=0"))
+	req.Header.Set("Content-Type", echo.MIMEApplicationForm)
+	rec := httptest.NewRecorder()
+	c := echo.New().NewContext(req, rec)
+	c.SetParamNames("UUID")
+	c.SetParamValues(testLinkUUID)
+	c.Set(middlewares.MediaClaimsContextKey, &auth.MediaClaims{LinkUUID: testLinkUUID})
+	if err := h.DispatchPlayerWebhook(c); err != nil || rec.Code != 415 {
+		t.Fatalf("form: %d %v", rec.Code, err)
 	}
 }

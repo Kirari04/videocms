@@ -46,7 +46,7 @@ func (w *WorkerGroup) encodingOutputDirectory(ctx context.Context, purpose, lega
 	if err != nil {
 		return "", nil, err
 	}
-	if err := os.MkdirAll(path, 0o777); err != nil {
+	if err := os.MkdirAll(path, 0o700); err != nil {
 		return "", nil, err
 	}
 	return path, func() error { return nil }, nil

@@ -9,9 +9,6 @@ import (
 	"context"
 	"log"
 	"os"
-	"time"
-
-	"github.com/patrickmn/go-cache"
 )
 
 func InitRuntime() (*app.Deps, error) {
@@ -50,7 +47,7 @@ func InitRuntime() (*app.Deps, error) {
 	return &app.Deps{
 		DB:            db,
 		Snapshots:     app.NewSnapshotStore(snapshot),
-		Cache:         cache.New(5*time.Minute, 10*time.Minute),
+		Cache:         &app.Cache{},
 		RequestGate:   app.NewRequestGate(),
 		Storage:       storageService,
 		StorageCipher: storageCipher,

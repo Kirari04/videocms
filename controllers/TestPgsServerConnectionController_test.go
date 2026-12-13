@@ -18,6 +18,7 @@ func TestPgsServerConnectionReachesServer(t *testing.T) {
 		response.WriteHeader(http.StatusMethodNotAllowed)
 	}))
 	defer target.Close()
+	t.Setenv("PGSTrustedAddress", target.Listener.Addr().String())
 
 	body, err := json.Marshal(pgsServerConnectionRequest{URL: target.URL})
 	if err != nil {
@@ -30,7 +31,8 @@ func TestPgsServerConnectionReachesServer(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	context := echoServer.NewContext(request, recorder)
 
-	if err := (&Handlers{}).TestPgsServerConnection(context); err != nil {
+	h, _ := newSessionHandlers(t)
+	if err := h.TestPgsServerConnection(context); err != nil {
 		t.Fatal(err)
 	}
 	if recorder.Code != http.StatusOK {
@@ -58,7 +60,8 @@ func TestPgsServerConnectionRejectsUnsupportedScheme(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	context := echoServer.NewContext(request, recorder)
 
-	if err := (&Handlers{}).TestPgsServerConnection(context); err != nil {
+	h, _ := newSessionHandlers(t)
+	if err := h.TestPgsServerConnection(context); err != nil {
 		t.Fatal(err)
 	}
 	if recorder.Code != http.StatusBadRequest {

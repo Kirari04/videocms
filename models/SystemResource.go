@@ -16,6 +16,6 @@ type SystemResource struct {
 type SystemResourceGetValidation struct {
 	From     string `query:"from"`
 	To       string `query:"to"`
-	Points   int    `query:"points"`
+	Points   int    `query:"points" validate:"omitempty,min=1,max=500"`
 	Interval string `query:"interval"`
 }

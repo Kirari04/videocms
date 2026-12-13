@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"ch/kirari04/videocms/auth"
 	"net/http"
 	"strings"
 
@@ -8,7 +9,7 @@ import (
 )
 
 func (h *Handlers) AuthRefresh(c echo.Context) error {
-	bearer := c.Request().Header.Get("Authorization")
+	bearer := auth.Authorization(c.Request())
 	if bearer == "" {
 		return c.NoContent(http.StatusForbidden)
 	}
@@ -24,6 +25,10 @@ func (h *Handlers) AuthRefresh(c echo.Context) error {
 		return c.String(http.StatusForbidden, err.Error())
 	}
 
+	c.Response().Header().Set("Cache-Control", "no-store")
+	if strings.HasPrefix(c.Request().Header.Get("Authorization"), "Bearer csrf_") {
+		newTokenString = h.setBrowserSession(c, newTokenString, expirationTime)
+	}
 	return c.JSON(http.StatusOK, echo.Map{
 		"exp":   expirationTime,
 		"token": newTokenString,

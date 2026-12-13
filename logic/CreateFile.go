@@ -104,7 +104,7 @@ func (s *Service) CreateFileContext(ctx context.Context, fromFile *string, toFol
 	defer cancelFn()
 
 	// probe file
-	data, err := ffprobe.ProbeURL(probeCtx, *fromFile)
+	data, err := ffprobe.ProbeURL(probeCtx, *fromFile, helpers.MediaInputOptions()...)
 	if err != nil {
 		// log.Printf("Error getting data using ffprobe: %v", err)
 		// return http.StatusInternalServerError, nil, false, echo.ErrInternalServerError
@@ -224,6 +224,9 @@ func (s *Service) CreateFileContext(ctx context.Context, fromFile *string, toFol
 	status = http.StatusInternalServerError
 	if err := s.Deps.DB.Transaction(func(tx *gorm.DB) error {
 		var err error
+		if status, err = CheckStorageQuotaTx(tx, userId, fileSize, excludeSessionUUID); err != nil {
+			return err
+		}
 		if status, err = ValidateFolderDestination(tx, toFolder, userId); err != nil {
 			return err
 		}

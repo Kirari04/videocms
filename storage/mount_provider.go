@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 )
 
 const (
@@ -130,6 +131,23 @@ func decodeMountJSON(value json.RawMessage, target any, label string) error {
 		return fmt.Errorf("decode %s: multiple JSON values", label)
 	} else if !errors.Is(err, io.EOF) {
 		return fmt.Errorf("decode %s: %w", label, err)
+	}
+	return nil
+}
+
+// A saved secret may only be sent to the same destination and server identity.
+func CheckCredentialReuse(provider, saved, proposed string) error {
+	same, err := SameMountLocation(provider, saved, proposed)
+	if err != nil {
+		return err
+	}
+	if same && provider == MountProviderSFTP {
+		a, _ := DecodeSFTPMountConfiguration(saved)
+		b, _ := DecodeSFTPMountConfiguration(proposed)
+		same = a.Authentication == b.Authentication && slices.Equal(a.HostKeyFingerprints, b.HostKeyFingerprints)
+	}
+	if !same {
+		return errors.New("supply new credentials when changing the remote storage location or identity")
 	}
 	return nil
 }

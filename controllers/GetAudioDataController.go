@@ -12,7 +12,7 @@ import (
 
 func (h *Handlers) GetAudioData(c echo.Context) error {
 	var requestValidation models.AudioGetValidation
-	if status, err := helpers.Validate(c, &requestValidation); err != nil {
+	if status, err := helpers.ValidatePath(c, &requestValidation); err != nil {
 		return c.String(status, err.Error())
 	}
 

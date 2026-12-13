@@ -7,8 +7,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/imroc/req/v3"
 	"github.com/labstack/echo/v4"
+	"io"
+	"time"
 )
 
 type githubLatestRelease struct {
@@ -17,22 +18,19 @@ type githubLatestRelease struct {
 
 func (h *Handlers) GetVersionCheck(c echo.Context) error {
 
-	client := req.C()
-	res, err := client.R().
-		SetContext(c.Request().Context()).
-		Get("https://api.github.com/repos/Kirari04/videocms/releases/latest")
+	req, err := http.NewRequestWithContext(c.Request().Context(), http.MethodGet, "https://api.github.com/repos/Kirari04/videocms/releases/latest", nil)
 	if err != nil {
-		return c.String(http.StatusInternalServerError, fmt.Sprintf("Error fetching version: %v", err.Error()))
+		return c.NoContent(http.StatusInternalServerError)
 	}
-	if !res.IsSuccessState() {
-		return c.String(http.StatusInternalServerError, fmt.Sprintf("Error fetching version with status %d: %v", res.StatusCode, res.String()))
+	res, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		return c.String(http.StatusBadGateway, "Version check unavailable")
 	}
-
+	defer res.Body.Close()
 	var latestRelease githubLatestRelease
-	if err := json.Unmarshal([]byte(res.String()), &latestRelease); err != nil {
-		return c.String(http.StatusInternalServerError, fmt.Sprintf("Error parsing version response: %v", err.Error()))
+	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&latestRelease) != nil {
+		return c.String(http.StatusBadGateway, "Invalid release response")
 	}
-
 	newestVersion := strings.TrimSpace(latestRelease.TagName)
 	currentVersion := strings.TrimSpace(config.VERSION)
 

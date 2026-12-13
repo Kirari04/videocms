@@ -54,14 +54,18 @@ func (h *Handlers) PlayerController(c echo.Context) error {
 		UUID string `validate:"required,uuid_rfc4122" param:"UUID"`
 	}
 	var requestValidation Request
-	if status, err := helpers.Validate(c, &requestValidation); err != nil {
+	if status, err := helpers.ValidatePath(c, &requestValidation); err != nil {
 		return c.Render(status, "error.html", echo.Map{
 			"Title": "Player Error",
 			"Error": err.Error(),
 		})
 	}
 
-	dbLink, err := h.loadPlayerLink(requestValidation.UUID)
+	requestValidation.UUID = middlewares.PublicVideoID(c)
+	dbLink, err := h.loadPlayerLink(c.Param("UUID"))
+	if err == nil {
+		dbLink.UUID = requestValidation.UUID
+	}
 	if err != nil {
 		return c.Render(http.StatusNotFound, "404.html", echo.Map{})
 	}
@@ -187,7 +191,7 @@ func (h *Handlers) PlayerController(c echo.Context) error {
 	return c.Render(http.StatusOK, playerTemplate, echo.Map{
 		"Title":                        fmt.Sprintf("%s - %s", h.Config().AppName, dbLink.Name),
 		"Description":                  fmt.Sprintf("Watch %s on %s", dbLink.Name, h.Config().AppName),
-		"Thumbnail":                    h.Logic.ResolvedThumbnailURL(*dbLink),
+		"Thumbnail":                    h.playerThumbnail(c, dbLink),
 		"StreamUrl":                    template.HTML(streamUrl),
 		"StreamUrlWidth":               streamUrlWidth,
 		"StreamUrlHeight":              streamUrlHeight,
@@ -217,9 +221,9 @@ func (h *Handlers) PlayerStatusController(c echo.Context) error {
 		UUID string `validate:"required,uuid_rfc4122" param:"UUID"`
 	}
 	var requestValidation Request
-	if status, err := helpers.Validate(c, &requestValidation); err != nil {
+	if status, err := helpers.ValidatePath(c, &requestValidation); err != nil {
 		return c.JSON(status, PlayerStatusResponse{
-			UUID:    c.Param("UUID"),
+			UUID:    middlewares.PublicVideoID(c),
 			Ready:   false,
 			State:   PlayerStateNotFound,
 			Message: "Video was not found.",
@@ -227,7 +231,11 @@ func (h *Handlers) PlayerStatusController(c echo.Context) error {
 		})
 	}
 
-	dbLink, err := h.loadPlayerLink(requestValidation.UUID)
+	requestValidation.UUID = middlewares.PublicVideoID(c)
+	dbLink, err := h.loadPlayerLink(c.Param("UUID"))
+	if err == nil {
+		dbLink.UUID = requestValidation.UUID
+	}
 	if err != nil {
 		return c.JSON(http.StatusNotFound, PlayerStatusResponse{
 			UUID:    requestValidation.UUID,

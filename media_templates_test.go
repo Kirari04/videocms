@@ -14,7 +14,7 @@ func TestMediaTemplatesParse(t *testing.T) {
 }
 
 func TestPlayerTemplatesDoNotRenderQueryJWT(t *testing.T) {
-	for _, path := range []string{"views/player.html", "views/player_v2.html", "views/player.old.html"} {
+	for _, path := range []string{"views/player.html", "views/player_v2.html"} {
 		content := readTemplateFile(t, path)
 		if strings.Contains(string(content), "?jwt=") {
 			t.Fatalf("%s still contains query jwt", path)

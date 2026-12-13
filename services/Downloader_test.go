@@ -1,7 +1,11 @@
 package services
 
 import (
+	"ch/kirari04/videocms/models"
+	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -30,7 +34,7 @@ func TestValidateRemoteURLScheme(t *testing.T) {
 
 func TestBlockedRemoteIPs(t *testing.T) {
 	blocked := []string{
-		"127.0.0.1",
+		"127.0.0.1", "64:ff9b::1", "64:ff9b:1::1", "2002::1", "2001:db8::1", "2001::1", "100::1", "::ffff:0:1:2", "192.0.2.1", "198.51.100.1", "203.0.113.1",
 		"10.0.0.1",
 		"172.16.0.1",
 		"192.168.1.1",
@@ -66,5 +70,48 @@ func TestSanitizeRemoteFileName(t *testing.T) {
 	}
 	if !strings.HasSuffix(longName, ".mp4") {
 		t.Fatalf("expected extension to be preserved, got %q", longName)
+	}
+}
+
+func TestRemoteBodyStopsBeforeWritingPastQuota(t *testing.T) {
+	worker := encoderTestWorker(t, true, 1, 1)
+	var output strings.Builder
+	task := models.RemoteDownload{ReservedBytes: 3}
+	if _, err := worker.copyRemoteBody(context.Background(), strings.NewReader("abcd"), &output, &task); err == nil || output.Len() > 3 {
+		t.Fatal("over quota write")
+	}
+	if _, err := worker.copyRemoteBody(context.Background(), strings.NewReader("abc"), &output, &task); err != nil || output.String() != "abc" {
+		t.Fatal("within quota", err)
+	}
+}
+
+func TestLegacyPGSTrustIsScopedToOriginalURL(t *testing.T) {
+	t.Setenv("PGSTrustedAddress", "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/other", http.StatusFound)
+	}))
+	defer server.Close()
+	original := server.URL + "/ocr"
+	for _, tc := range []struct {
+		path, trusted string
+		allowed       bool
+	}{
+		{original, original, true}, {original, "", false}, {server.URL + "/other", original, false},
+	} {
+		req, err := http.NewRequest("HEAD", tc.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := DoPGSRequest(req, tc.trusted)
+		if err != nil {
+			if tc.allowed {
+				t.Fatal(err)
+			}
+			continue
+		}
+		res.Body.Close()
+		if !tc.allowed || res.StatusCode != http.StatusFound {
+			t.Fatal("legacy trust changed URL or followed a redirect")
+		}
 	}
 }

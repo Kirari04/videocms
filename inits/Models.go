@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -167,30 +166,19 @@ func MigrateModels(gormDB *gorm.DB) error {
 		}
 	}
 
-	// init default admin user
-	// if no user exists
-	var count int64
-	if err := gormDB.Model(&models.User{}).Count(&count).Error; err != nil {
-		return fmt.Errorf("failed to count users: %w", err)
-	}
-	if count == 0 {
-		rawhash, _ := bcrypt.GenerateFromPassword([]byte("12345678"), 14)
-		user := models.User{
-			Username: "admin",
-			Hash:     string(rawhash),
-			Admin:    true,
-			Settings: models.UserSettings{
-				WebhooksEnabled:       true,
-				WebhooksMax:           100,
-				MaxRemoteDownloads:    models.DefaultMaxRemoteDownloads,
-				RemoteDownloadEnabled: boolPtr(true),
-			},
+	// Upgrade existing tokens without requiring clients to rotate on deployment.
+	return gormDB.Transaction(func(tx *gorm.DB) error {
+		var keys []models.ApiKey
+		if err := tx.Unscoped().Where("substr(key,1,3) = ?", "ak_").Find(&keys).Error; err != nil {
+			return err
 		}
-		if res := gormDB.Create(&user); res.Error != nil {
-			return fmt.Errorf("error while creating admin user: %w", res.Error)
+		for _, key := range keys {
+			if err := tx.Unscoped().Model(&key).UpdateColumn("key", models.ApiKeyDigest(key.Key)).Error; err != nil {
+				return err
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // backfillTrafficAccounting limits each write transaction so upgrading an

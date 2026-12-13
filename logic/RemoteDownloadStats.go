@@ -12,7 +12,8 @@ func (s *Service) GetRemoteDownloadStats(from time.Time, to time.Time, points in
 	}
 
 	duration := to.Sub(from)
-	if duration <= 0 || points <= 0 {
+	points = min(points, 500)
+	if duration <= 0 || duration > 100*366*24*time.Hour || points <= 0 {
 		return result, nil
 	}
 
@@ -67,7 +68,8 @@ func (s *Service) GetRemoteDownloadDurationStats(from time.Time, to time.Time, p
 	}
 
 	duration := to.Sub(from)
-	if duration <= 0 || points <= 0 {
+	points = min(points, 500)
+	if duration <= 0 || duration > 100*366*24*time.Hour || points <= 0 {
 		return result, nil
 	}
 

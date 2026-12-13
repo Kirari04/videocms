@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	guuid "github.com/google/uuid"
 	"net/http"
 
 	"github.com/labstack/echo/v4"
@@ -17,7 +18,7 @@ type CaptchaViewData struct {
 
 func (h *Handlers) GetCaptchaChallenge(c echo.Context) error {
 	uuid := c.QueryParam("uuid")
-	if uuid == "" {
+	if id, err := guuid.Parse(uuid); err != nil || id.String() != uuid {
 		return c.Redirect(http.StatusSeeOther, "/")
 	}
 
@@ -42,7 +43,7 @@ func (h *Handlers) GetCaptchaChallenge(c echo.Context) error {
 
 func (h *Handlers) VerifyCaptchaChallenge(c echo.Context) error {
 	uuid := c.FormValue("uuid")
-	if uuid == "" {
+	if id, err := guuid.Parse(uuid); err != nil || id.String() != uuid {
 		return c.Redirect(http.StatusSeeOther, "/")
 	}
 	returnTo := safeCaptchaReturn(c.FormValue("return"))
@@ -80,6 +81,11 @@ func (h *Handlers) VerifyCaptchaChallenge(c echo.Context) error {
 	cookie.Expires = expiration
 	cookie.Path = "/"
 	cookie.HttpOnly = true
+	cookie.Secure = h.requestIsHTTPS(c)
+	cookie.SameSite = http.SameSiteLaxMode
+	if cookie.Secure {
+		cookie.SameSite = http.SameSiteNoneMode
+	}
 	c.SetCookie(cookie)
 
 	redirectPath := "/v/" + uuid

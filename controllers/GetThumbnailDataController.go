@@ -13,18 +13,21 @@ func (h *Handlers) GetThumbnailData(c echo.Context) error {
 		FILE string `validate:"required" param:"FILE"`
 	}
 	var requestValidation Request
-	if status, err := helpers.Validate(c, &requestValidation); err != nil {
+	if status, err := helpers.ValidatePath(c, &requestValidation); err != nil {
 		return c.String(status, err.Error())
 	}
 
-	_, object, err := h.Logic.ResolveThumbnailObject(requestValidation.FILE, requestValidation.UUID)
+	return h.serveThumbnail(c, requestValidation.UUID, requestValidation.FILE)
+}
+func (h *Handlers) serveThumbnail(c echo.Context, id, filename string) error {
+	_, object, err := h.Logic.ResolveThumbnailObject(filename, id)
 	if err != nil {
 		return c.NoContent(http.StatusNotFound)
 	}
 	if h.Deps.Storage == nil || h.Deps.Storage.Layout() == nil {
 		return c.NoContent(http.StatusInternalServerError)
 	}
-	key, err := h.Deps.Storage.Layout().Thumbnail(object.FileUUID, requestValidation.FILE)
+	key, err := h.Deps.Storage.Layout().Thumbnail(object.FileUUID, filename)
 	if err != nil {
 		return c.NoContent(http.StatusBadRequest)
 	}

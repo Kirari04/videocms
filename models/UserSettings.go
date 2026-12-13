@@ -54,6 +54,11 @@ func (j UserSettings) Value() (driver.Value, error) {
 }
 
 type UserSettingsUpdateValidation struct {
-	NewPassword        *string `validate:"omitempty,min=8,max=64"`
+	CurrentPassword    string  `validate:"omitempty,bcryptlen"`
+	NewPassword        *string `validate:"omitempty,min=8,bcryptlen"`
 	MaxRemoteDownloads *int    `validate:"omitempty,min=0"`
+}
+
+func UploadLimitReached(active, global, personal int64) bool {
+	return global > 0 && active >= global || personal > 0 && active >= personal
 }

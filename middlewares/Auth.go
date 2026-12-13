@@ -1,6 +1,7 @@
 package middlewares
 
 import (
+	"ch/kirari04/videocms/auth"
 	"ch/kirari04/videocms/background"
 	"ch/kirari04/videocms/models"
 	"fmt"
@@ -15,7 +16,7 @@ import (
 func (f *Factory) AuthMiddleware() echo.MiddlewareFunc {
 	return echo.MiddlewareFunc(func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
-			bearer := c.Request().Header.Get("Authorization")
+			bearer := auth.Authorization(c.Request())
 			if bearer == "" {
 				return c.String(http.StatusForbidden, "No JWT Token")
 			}
@@ -59,7 +60,7 @@ func (f *Factory) AuthMiddleware() echo.MiddlewareFunc {
 
 				c.Set("Username", apiKey.User.Username)
 				c.Set("UserID", apiKey.UserID)
-				c.Set("Admin", apiKey.User.Admin)
+				c.Set("Admin", false)
 				c.Set("IsApiKey", true)
 				c.Set("ApiKeyID", apiKey.ID)
 				return next(c)

@@ -2,10 +2,12 @@ package services
 
 import (
 	"ch/kirari04/videocms/background"
+	"ch/kirari04/videocms/logic"
 	"ch/kirari04/videocms/models"
 	"context"
 	"errors"
 	"fmt"
+	"gorm.io/gorm"
 	"io"
 	"log"
 	"mime"
@@ -160,6 +162,10 @@ func (w *WorkerGroup) processDownload(parentCtx context.Context, task models.Rem
 		}
 	}
 
+	if status, err := w.logic.CheckStorageQuota(task.UserID, 1, fmt.Sprintf("remote:%d", task.ID)); err != nil {
+		w.failDownload(&task, http.StatusText(status))
+		return
+	}
 	req, err := http.NewRequestWithContext(downloadCtx, http.MethodGet, task.Url, nil)
 	if err != nil {
 		w.failOrCancelDownload(&task, fmt.Sprintf("Failed to create request: %v", err))
@@ -168,7 +174,7 @@ func (w *WorkerGroup) processDownload(parentCtx context.Context, task models.Rem
 
 	resp, err := secureHTTPClient().Do(req)
 	if err != nil {
-		w.failOrCancelDownload(&task, fmt.Sprintf("Network error: %v", err))
+		w.failOrCancelDownload(&task, "Remote connection failed")
 		return
 	}
 	defer resp.Body.Close()
@@ -188,9 +194,31 @@ func (w *WorkerGroup) processDownload(parentCtx context.Context, task models.Rem
 		return
 	}
 
+	// Atomically reserve the advertised size, or the maximum we may read
+	// when the server omits Content-Length.
+	if err := w.deps.DB.Transaction(func(tx *gorm.DB) error {
+		remaining, err := logic.RemainingStorage(tx, task.UserID, fmt.Sprintf("remote:%d", task.ID))
+		if err != nil {
+			return err
+		}
+		if cfg.MaxUploadFilesize > 0 {
+			remaining = min(remaining, cfg.MaxUploadFilesize)
+		}
+		if remaining <= 0 || totalSize > remaining {
+			return errors.New("storage quota exceeded")
+		}
+		task.ReservedBytes = remaining
+		if totalSize > 0 {
+			task.ReservedBytes = totalSize
+		}
+		return tx.Model(&task).Update("reserved_bytes", task.ReservedBytes).Error
+	}); err != nil {
+		w.failDownload(&task, "Insufficient storage quota or reservation failed")
+		return
+	}
 	fileName := resolveRemoteFileName(task, resp)
 	tempPath := filepath.Join(cfg.FolderVideoUploadsPriv, fmt.Sprintf("remote_%d_%s.download", task.ID, uuid.NewString()))
-	if err := os.MkdirAll(filepath.Dir(tempPath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(tempPath), 0700); err != nil {
 		w.failDownload(&task, fmt.Sprintf("Failed to prepare upload folder: %v", err))
 		return
 	}
@@ -207,7 +235,7 @@ func (w *WorkerGroup) processDownload(parentCtx context.Context, task models.Rem
 		return
 	}
 
-	out, err := os.Create(tempPath)
+	out, err := os.OpenFile(tempPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 	if err != nil {
 		w.failDownload(&task, fmt.Sprintf("Failed to create temp file: %v", err))
 		return
@@ -235,6 +263,7 @@ func (w *WorkerGroup) processDownload(parentCtx context.Context, task models.Rem
 
 	if res := w.deps.DB.Model(&task).Updates(map[string]interface{}{
 		"status":           models.RemoteDownloadStatusImporting,
+		"reserved_bytes":   copied,
 		"bytes_downloaded": task.BytesDownloaded,
 		"progress":         0.95,
 	}); res.Error != nil {
@@ -242,6 +271,7 @@ func (w *WorkerGroup) processDownload(parentCtx context.Context, task models.Rem
 		w.failDownload(&task, "Failed to update import status")
 		return
 	}
+	task.ReservedBytes = copied
 	task.Status = models.RemoteDownloadStatusImporting
 	task.Progress = 0.95
 
@@ -315,6 +345,7 @@ func (w *WorkerGroup) completeRemoteImport(task *models.RemoteDownload, link *mo
 	task.FileID = link.FileID
 	task.Error = ""
 	task.TempPath = ""
+	task.ReservedBytes = 0
 	if err := w.deps.DB.Save(task).Error; err != nil {
 		return err
 	}
@@ -347,6 +378,25 @@ func secureHTTPClient() *http.Client {
 func NewPublicHTTPClient() *http.Client { return secureHTTPClient() }
 
 func dialPublicAddress(ctx context.Context, network string, address string) (net.Conn, error) {
+	return dialCheckedAddress(ctx, network, address, false)
+}
+
+// Only the exact endpoint already enabled before upgrade may retain its
+// private network access. Do not share connections across trust decisions.
+func DoPGSRequest(request *http.Request, legacyURL string) (*http.Response, error) {
+	legacy := legacyURL != "" && request.URL.String() == legacyURL
+	client := &http.Client{
+		Timeout: 5 * time.Minute,
+		Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			local := legacy || address == "127.0.0.1:5000" || address == "pgsplugin:5000" || address == os.Getenv("PGSTrustedAddress")
+			return dialCheckedAddress(ctx, network, address, local)
+		}},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	return client.Do(request)
+}
+
+func dialCheckedAddress(ctx context.Context, network, address string, allowLocal bool) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, err
@@ -361,8 +411,8 @@ func dialPublicAddress(ctx context.Context, network string, address string) (net
 	}
 
 	for _, ip := range ips {
-		if isBlockedRemoteIP(ip) {
-			return nil, fmt.Errorf("remote host resolves to blocked IP %s", ip.String())
+		if isBlockedRemoteIP(ip) && !(allowLocal && (ip.IsLoopback() || ip.IsPrivate())) {
+			return nil, errors.New("remote host resolves to a blocked address")
 		}
 	}
 
@@ -391,6 +441,21 @@ func isBlockedRemoteIP(ip net.IP) bool {
 
 var blockedRemotePrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("3fff::/20"),
+
 	netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("198.18.0.0/15"),
 	netip.MustParsePrefix("240.0.0.0/4"),
@@ -480,6 +545,9 @@ func (w *WorkerGroup) copyRemoteBody(ctx context.Context, src io.Reader, dst io.
 		n, readErr := src.Read(buffer)
 		if n > 0 {
 			downloaded += int64(n)
+			if task.ReservedBytes > 0 && downloaded > task.ReservedBytes {
+				return downloaded, errors.New("download exceeds reserved storage")
+			}
 			cfg := w.Config()
 			if cfg.MaxUploadFilesize > 0 && downloaded > cfg.MaxUploadFilesize {
 				return downloaded, fmt.Errorf("remote file exceeds max upload size (%d bytes)", cfg.MaxUploadFilesize)
@@ -541,6 +609,7 @@ func (w *WorkerGroup) failDownload(task *models.RemoteDownload, reason string) {
 		task.Duration = now.Sub(*task.StartedAt).Seconds()
 	}
 	task.TempPath = ""
+	task.ReservedBytes = 0
 	w.deps.DB.Save(task)
 }
 
@@ -555,6 +624,7 @@ func (w *WorkerGroup) finishCanceled(task *models.RemoteDownload, reason string)
 		task.Duration = now.Sub(*task.StartedAt).Seconds()
 	}
 	task.TempPath = ""
+	task.ReservedBytes = 0
 	w.deps.DB.Save(task)
 }
 
@@ -640,6 +710,7 @@ func (w *WorkerGroup) CancelRemoteDownload(userID uint, downloadID uint) (int, e
 		task.CanceledAt = &now
 		task.FinishedAt = &now
 		task.TempPath = ""
+		task.ReservedBytes = 0
 		w.deps.DB.Save(&task)
 		return http.StatusOK, nil
 	}
@@ -722,6 +793,7 @@ func (w *WorkerGroup) resetStaleRemoteDownloads() {
 		}
 		task.FinishedAt = &now
 		task.TempPath = ""
+		task.ReservedBytes = 0
 		w.deps.DB.Save(&task)
 	}
 }

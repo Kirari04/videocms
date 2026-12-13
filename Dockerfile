@@ -1,10 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
-ARG ALPINE_VERSION=3.24.4
-ARG BUN_VERSION=1.4.5
-ARG GO_VERSION=1.27.5
 
-FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS frontend_build
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS frontend_build
 
 WORKDIR /app
 
@@ -25,7 +22,7 @@ RUN printf '%s\n' \
 
 RUN bun run generate
 
-FROM --platform=$TARGETPLATFORM golang:${GO_VERSION} AS go_build
+FROM --platform=$TARGETPLATFORM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS go_build
 
 WORKDIR /build
 
@@ -74,11 +71,13 @@ FROM scratch AS binary
 
 COPY --from=go_build /out/videocms /videocms
 
-FROM --platform=$TARGETPLATFORM alpine:${ALPINE_VERSION}
+FROM --platform=$TARGETPLATFORM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
 WORKDIR /app
 
-RUN apk upgrade --no-cache && apk add --no-cache ffmpeg bash
+RUN apk upgrade --no-cache && apk add --no-cache ffmpeg su-exec && \
+    addgroup -g 10001 -S videocms && adduser -S -D -H -u 10001 -G videocms videocms && \
+    install -d -o videocms -g videocms videos database logs
 
 ARG VERSION=v0.0.0-dev
 ARG CHANNEL=dev
@@ -91,7 +90,8 @@ LABEL org.opencontainers.image.title="VideoCMS" \
       org.opencontainers.image.ref.name="${DOCKER_IMAGE_TAG}" \
       ch.kirari04.videocms.channel="${CHANNEL}"
 
-COPY --from=go_build /out/videocms ./main.bin
+COPY --from=go_build /out/videocms ./videocms
+COPY --chmod=755 build/docker-launch.sh ./main.bin
 
 COPY ./views ./views/
 COPY ./public ./public/

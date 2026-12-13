@@ -12,7 +12,7 @@ func EnsureFolders(env config.Config) error {
 	createFolders := []string{"./database", env.FolderVideoQualitysPriv, env.FolderVideoUploadsPriv, env.StorageScratchDir, "./logs"}
 	for _, createFolder := range createFolders {
 		if fileInfo, err := os.Stat(createFolder); err != nil || !fileInfo.IsDir() {
-			if err := os.MkdirAll(createFolder, 0766); err != nil {
+			if err := os.MkdirAll(createFolder, 0700); err != nil {
 				return fmt.Errorf("failed to generate essential folder %s: %w", createFolder, err)
 			}
 			log.Printf("Generated folder: %s\n", createFolder)
