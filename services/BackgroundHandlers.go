@@ -397,7 +397,8 @@ func (w *WorkerGroup) finalizeSimpleSession(ctx context.Context, session *models
 		return nil, background.Permanent("upload_not_ready", "The upload is not ready to import", fmt.Errorf("status %s", session.Status))
 	}
 	if session.Status != models.UploadStatusImporting {
-		claimed := w.deps.DB.Model(session).Where("id = ? AND status IN ?", session.ID, []string{models.UploadStatusUploaded, models.UploadStatusFailed}).Update("status", models.UploadStatusImporting)
+		claimed := w.deps.DB.Model(session).Where("id = ? AND status IN ?", session.ID, []string{models.UploadStatusUploaded, models.UploadStatusFailed}).
+			Updates(map[string]any{"status": models.UploadStatusImporting, "expires_at": time.Now().Add(models.UploadRetention)})
 		if claimed.Error != nil {
 			return nil, background.Transient("state_update_failed", "The upload state could not be updated", claimed.Error)
 		}
