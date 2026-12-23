@@ -165,7 +165,7 @@ func TestOwnershipCreationAllowsRootAndOwnParent(t *testing.T) {
 		if status, l, cloned, err := s.CreateFileContext(context.Background(), &source, destination, "movie.mp4", "id", 7, own.ID, ""); err != nil || status != http.StatusOK || !cloned || l.ParentFolderID != destination {
 			t.Fatalf("file = (%d,%#v,%v,%v)", status, l, cloned, err)
 		}
-		if status, session, err := s.StageSimpleUpload(destination, "movie.mp4", strings.NewReader("content"), 7, own.ID); err != nil || status != http.StatusAccepted || session.ParentFolderID != destination {
+		if status, session, err := s.StageSimpleUpload(destination, "movie.mp4", strings.NewReader("content"), 7, own.ID); err != nil || status != http.StatusAccepted || session.ParentFolderID != destination || session.ExpiresAt == nil {
 			t.Fatalf("stage = (%d,%#v,%v)", status, session, err)
 		}
 		if status, link, err := s.SimpleUpload(destination, "movie.mp4", strings.NewReader("content"), 7, own.ID); err != nil || status != http.StatusOK || link.ParentFolderID != destination {

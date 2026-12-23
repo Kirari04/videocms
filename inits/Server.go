@@ -213,8 +213,7 @@ func BuildServer(env config.Config, middlewareFactory *middlewares.Factory) *ech
 	app.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{
 		Limit: fmt.Sprintf("%dk", postMaxSize),
 		Skipper: func(c echo.Context) bool {
-			// Skip body limit for upload routes, they handle their own limits
-			return strings.HasPrefix(c.Path(), "/api/file/upload") || strings.HasPrefix(c.Path(), "/api/uploads") || c.Path() == "/api/shares/:token/uploads"
+			return hasOwnBodyLimit(c.Path())
 		},
 	}))
 
@@ -328,4 +327,13 @@ func ServerStartFor(app *echo.Echo, host string) {
 	if err := app.Shutdown(ctx); err != nil {
 		app.Logger.Fatal(err)
 	}
+}
+
+// hasOwnBodyLimit reports whether a route accepts bodies above MaxPostSize and
+// enforces its own upload limit instead.
+func hasOwnBodyLimit(path string) bool {
+	return strings.HasPrefix(path, "/api/file/upload") ||
+		strings.HasPrefix(path, "/api/uploads") ||
+		path == "/api/v2/uploads/simple" ||
+		path == "/api/shares/:token/uploads"
 }

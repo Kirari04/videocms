@@ -20,6 +20,10 @@ const (
 	UploadStatusExpired   = "expired"
 )
 
+// UploadRetention is how long an unfinished or failed upload keeps its files,
+// quota reservation, and session slot.
+const UploadRetention = 24 * time.Hour
+
 type UploadSession struct {
 	Model
 	BackgroundJobID    string `gorm:"size:36;index" json:"BackgroundJobID,omitempty"`

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -69,6 +70,7 @@ func (s *Service) SimpleUpload(parentFolderID uint, name string, file io.Reader,
 	}
 
 	// Create a dummy upload session for tracking (matches parity with chunked)
+	expiresAt := time.Now().Add(models.UploadRetention)
 	session := models.UploadSession{
 		Name:             name,
 		UUID:             uploadUUID,
@@ -83,6 +85,7 @@ func (s *Service) SimpleUpload(parentFolderID uint, name string, file io.Reader,
 		StoragePath:      tempPath,
 		ParentFolderID:   parentFolderID,
 		UserID:           userID,
+		ExpiresAt:        &expiresAt,
 	}
 	status = http.StatusInternalServerError
 	if err := s.Deps.DB.Transaction(func(tx *gorm.DB) error {
