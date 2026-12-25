@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,10 +30,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const (
-	BasePath        = "/api/uploads/"
-	retentionPeriod = 24 * time.Hour
-)
+const BasePath = "/api/uploads/"
 
 type contextKey string
 
@@ -233,6 +231,19 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			expiresAt = session.ExpiresAt
+			if r.Method == http.MethodDelete && r.Header.Get("Tus-Resumable") == "1.0.0" {
+				discarded, err := s.discardFinishedUpload(session)
+				if err != nil {
+					log.Printf("[WARNING] failed to discard tus upload %s: %v\n", uploadID, err)
+					http.Error(w, "failed to remove upload", http.StatusInternalServerError)
+					return
+				}
+				if discarded {
+					w.Header().Set("Tus-Resumable", "1.0.0")
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+			}
 		}
 	}
 
@@ -422,7 +433,7 @@ func (s *Service) preUploadCreate(hook tusd.HookEvent) (tusd.HTTPResponse, tusd.
 		quotaBytes = 0
 	}
 	tusID := uuid.NewString()
-	expiresAt := time.Now().Add(retentionPeriod)
+	expiresAt := time.Now().Add(models.UploadRetention)
 	session := models.UploadSession{
 		UUID:             uuid.NewString(),
 		ClientUploadUUID: clientUploadUUID,
@@ -563,10 +574,10 @@ func parseOptionalUint(value string) (uint, error) {
 
 func (s *Service) consumeEvents(handler *tusd.Handler) {
 	s.consumeHookEvents("tus-created-events", handler.CreatedUploads, func(event tusd.HookEvent) {
-		s.updateSessionFromEvent(event, false)
+		s.updateSessionFromEvent(event)
 	})
 	s.consumeHookEvents("tus-progress-events", handler.UploadProgress, func(event tusd.HookEvent) {
-		s.updateSessionFromEvent(event, true)
+		s.updateSessionFromEvent(event)
 	})
 	s.consumeHookEvents("tus-complete-events", handler.CompleteUploads, func(event tusd.HookEvent) {
 		s.completeSessionFromEvent(event)
@@ -646,56 +657,118 @@ func (s *Service) ConsumerHealth() []ConsumerHealth {
 	return result
 }
 
-func (s *Service) updateSessionFromEvent(event tusd.HookEvent, trackBytes bool) {
-	db := s.db()
-	if db == nil {
-		return
-	}
+// receivingStatuses are the only states tus events may change. Events are
+// delivered asynchronously, so they can arrive after an upload has completed
+// or while it is being imported.
+func receivingStatuses() []string {
+	return []string{models.UploadStatusCreated, models.UploadStatusUploading}
+}
 
-	info := event.Upload
-	updates := map[string]interface{}{
-		"offset":       info.Offset,
-		"storage_path": info.Storage[filestore.StorageKeyPath],
-		"info_path":    info.Storage[filestore.StorageKeyInfoPath],
-	}
-	if info.Offset > 0 {
-		updates["status"] = models.UploadStatusUploading
-	}
+func isReceiving(status string) bool {
+	return slices.Contains(receivingStatuses(), status)
+}
 
-	var session models.UploadSession
-	if err := db.Where("tus_id = ?", info.ID).First(&session).Error; err != nil {
-		return
+func (s *Service) updateSessionFromEvent(event tusd.HookEvent) {
+	if err := s.recordReceived(event.Upload, false); err != nil {
+		log.Printf("[WARNING] failed to record progress of tus upload %s: %v\n", event.Upload.ID, err)
 	}
-	if trackBytes && session.Kind != models.UploadKindFinal && info.Offset > session.Offset {
-		s.trackUpload(session.UserID, 0, session.ID, uint64(info.Offset-session.Offset))
-	}
-	db.Model(&session).Updates(updates)
 }
 
 func (s *Service) completeSessionFromEvent(event tusd.HookEvent) {
+	if err := s.recordReceived(event.Upload, true); err != nil {
+		log.Printf("[WARNING] failed to record completion of tus upload %s: %v\n", event.Upload.ID, err)
+	}
+}
+
+// recordReceived moves a session forward to the reported offset. The status and
+// offset never move backwards, so late or reordered events are harmless and
+// every received byte is logged once.
+func (s *Service) recordReceived(info tusd.FileInfo, complete bool) error {
 	db := s.db()
 	if db == nil {
-		return
+		return errors.New("database unavailable")
 	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		var session models.UploadSession
+		if err := tx.Where("tus_id = ? AND status IN ?", info.ID, receivingStatuses()).First(&session).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
 
-	info := event.Upload
-	now := time.Now()
+		updates := map[string]interface{}{}
+		if path := info.Storage[filestore.StorageKeyPath]; path != "" {
+			updates["storage_path"] = path
+		}
+		if path := info.Storage[filestore.StorageKeyInfoPath]; path != "" {
+			updates["info_path"] = path
+		}
+		received := info.Offset - session.Offset
+		if received > 0 {
+			updates["offset"] = info.Offset
+		}
+		if complete {
+			updates["status"] = models.UploadStatusUploaded
+			updates["completed_at"] = time.Now()
+		} else if info.Offset > 0 {
+			updates["status"] = models.UploadStatusUploading
+		}
+		if len(updates) == 0 {
+			return nil
+		}
 
-	var session models.UploadSession
-	if err := db.Where("tus_id = ?", info.ID).First(&session).Error; err != nil {
-		return
-	}
-	if session.Kind != models.UploadKindFinal && info.Offset > session.Offset {
-		s.trackUpload(session.UserID, 0, session.ID, uint64(info.Offset-session.Offset))
-	}
-
-	db.Model(&session).Updates(map[string]interface{}{
-		"status":       models.UploadStatusUploaded,
-		"offset":       info.Offset,
-		"storage_path": info.Storage[filestore.StorageKeyPath],
-		"info_path":    info.Storage[filestore.StorageKeyInfoPath],
-		"completed_at": &now,
+		if err := tx.Model(&session).Updates(updates).Error; err != nil {
+			return err
+		}
+		if received <= 0 || session.Kind == models.UploadKindFinal {
+			return nil
+		}
+		return tx.Create(&models.UploadLog{
+			UserID:          session.UserID,
+			UploadSessionID: session.ID,
+			Bytes:           uint64(received),
+		}).Error
 	})
+}
+
+// completeReceived marks a session as uploaded once all of its bytes are on
+// disk. The client can finalize before the completion event is consumed, and
+// that event is lost when the server stops, so the stored file is authoritative.
+func (s *Service) completeReceived(session *models.UploadSession) error {
+	if !isReceiving(session.Status) {
+		return nil
+	}
+	stat, err := os.Stat(s.uploadDataPath(session))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if stat.Size() != session.Size {
+		return nil
+	}
+	if err := s.recordReceived(tusd.FileInfo{ID: session.TusID, Offset: session.Size}, true); err != nil {
+		return err
+	}
+	return s.db().Unscoped().First(session, session.ID).Error
+}
+
+// uploadDataPath falls back to the location tusd uses by default, because the
+// stored path is only known after the creation event has been consumed.
+func (s *Service) uploadDataPath(session *models.UploadSession) string {
+	if session.StoragePath != "" || session.TusID == "" {
+		return session.StoragePath
+	}
+	return filepath.Join(s.Config().FolderVideoUploadsPriv, "tus", session.TusID)
+}
+
+func (s *Service) uploadInfoPath(session *models.UploadSession) string {
+	if session.InfoPath != "" || session.TusID == "" {
+		return session.InfoPath
+	}
+	return filepath.Join(s.Config().FolderVideoUploadsPriv, "tus", session.TusID+".info")
 }
 
 func (s *Service) terminateSession(tusID string) {
@@ -716,22 +789,6 @@ func (s *Service) terminateSession(tusID string) {
 	db.Delete(&session)
 }
 
-func (s *Service) trackUpload(userID uint, fileID uint, uploadSessionID uint, bytes uint64) {
-	if bytes == 0 {
-		return
-	}
-	db := s.db()
-	if db == nil {
-		return
-	}
-	db.Create(&models.UploadLog{
-		UserID:          userID,
-		FileID:          fileID,
-		UploadSessionID: uploadSessionID,
-		Bytes:           bytes,
-	})
-}
-
 func isExpired(session *models.UploadSession) bool {
 	if session.ExpiresAt == nil {
 		return false
@@ -743,32 +800,64 @@ func isExpired(session *models.UploadSession) bool {
 }
 
 func (s *Service) expireSession(session *models.UploadSession) error {
-	var cleanupErr error
-	if session.StoragePath != "" {
-		if err := os.Remove(session.StoragePath); err != nil && !os.IsNotExist(err) {
-			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove upload data: %w", err))
+	_, err := s.removeSession(session.ID, models.UploadStatusExpired, func(tx *gorm.DB) *gorm.DB {
+		return tx.Where("status IN ? AND expires_at IS NOT NULL AND expires_at < ?", activeStatuses(), time.Now())
+	})
+	return err
+}
+
+// discardFinishedUpload removes an upload that no longer receives data. An
+// import attempt moves the file out of tusd's storage, so tusd itself can only
+// answer 404 and the upload would keep its quota and session slot until expiry.
+func (s *Service) discardFinishedUpload(session *models.UploadSession) (bool, error) {
+	return s.removeSession(session.ID, models.UploadStatusCanceled, func(tx *gorm.DB) *gorm.DB {
+		return tx.Where("status IN ?", []string{models.UploadStatusUploaded, models.UploadStatusFailed})
+	})
+}
+
+// removeSession deletes a session and its files if it still matches the given
+// condition. Claiming it in the same transaction keeps an import that starts
+// concurrently from losing its file; a failed removal is rolled back and can be
+// retried.
+func (s *Service) removeSession(id uint, status string, condition func(*gorm.DB) *gorm.DB) (bool, error) {
+	removed := false
+	err := s.db().Transaction(func(tx *gorm.DB) error {
+		now := time.Now()
+		claim := condition(tx.Model(&models.UploadSession{}).Where("id = ?", id)).Updates(map[string]interface{}{
+			"status":     status,
+			"expires_at": &now,
+		})
+		if claim.Error != nil {
+			return fmt.Errorf("mark upload %s: %w", status, claim.Error)
 		}
-	}
-	if session.InfoPath != "" {
-		if err := os.Remove(session.InfoPath); err != nil && !os.IsNotExist(err) {
-			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove upload metadata: %w", err))
+		if claim.RowsAffected == 0 {
+			return nil
 		}
-	}
-	if cleanupErr != nil {
-		return cleanupErr
-	}
-	now := time.Now()
-	db := s.db()
-	if err := db.Model(session).Updates(map[string]interface{}{
-		"status":     models.UploadStatusExpired,
-		"expires_at": &now,
-	}).Error; err != nil {
-		return fmt.Errorf("mark upload expired: %w", err)
-	}
-	if err := db.Delete(session).Error; err != nil {
-		return fmt.Errorf("delete expired upload: %w", err)
-	}
-	return nil
+		var session models.UploadSession
+		if err := tx.First(&session, id).Error; err != nil {
+			return fmt.Errorf("load upload: %w", err)
+		}
+		var cleanupErr error
+		if path := s.uploadDataPath(&session); path != "" {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove upload data: %w", err))
+			}
+		}
+		if path := s.uploadInfoPath(&session); path != "" {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove upload metadata: %w", err))
+			}
+		}
+		if cleanupErr != nil {
+			return cleanupErr
+		}
+		if err := tx.Delete(&session).Error; err != nil {
+			return fmt.Errorf("delete upload: %w", err)
+		}
+		removed = true
+		return nil
+	})
+	return removed && err == nil, err
 }
 
 func (s *Service) CleanupExpiredOnce() {
@@ -786,6 +875,16 @@ func (s *Service) CleanupExpiredOnceE() error {
 	db := s.db()
 	if db == nil {
 		return errors.New("database unavailable")
+	}
+
+	// Simple uploads used to be stored without an expiry, so failed ones and those
+	// interrupted before they were queued held their quota and slot forever.
+	now := time.Now()
+	if err := db.Model(&models.UploadSession{}).
+		Where("protocol = ? AND expires_at IS NULL AND updated_at < ?", models.UploadProtocolSimple, now.Add(-models.UploadRetention)).
+		Where("status = ? OR (status = ? AND (background_job_id IS NULL OR background_job_id = ''))", models.UploadStatusFailed, models.UploadStatusUploaded).
+		UpdateColumn("expires_at", now.Add(-time.Second)).Error; err != nil {
+		return fmt.Errorf("expire abandoned simple uploads: %w", err)
 	}
 
 	var sessions []models.UploadSession
@@ -883,10 +982,7 @@ func (s *Service) finalizeContext(ctx context.Context, uploadID string, userID u
 	}
 
 	cfg := s.Config()
-	storagePath := session.StoragePath
-	if storagePath == "" {
-		storagePath = filepath.Join(cfg.FolderVideoUploadsPriv, "tus", session.TusID)
-	}
+	storagePath := s.uploadDataPath(&session)
 	extension := strings.ToLower(filepath.Ext(session.Name))
 	destinationPath := filepath.Join(cfg.FolderVideoUploadsPriv, "import-"+fileUUID+extension)
 	if _, err := os.Stat(destinationPath); err == nil {
@@ -899,6 +995,11 @@ func (s *Service) finalizeContext(ctx context.Context, uploadID string, userID u
 		return http.StatusNotFound, nil, fmt.Errorf("uploaded file not found")
 	}
 	if stat.Size() != session.Size {
+		if isReceiving(session.Status) {
+			// The client is still sending data. Failing the session here would
+			// stop its progress from being recorded.
+			return http.StatusConflict, nil, errors.New("upload is not complete")
+		}
 		s.failFinalize(&session, fmt.Sprintf("uploaded file size mismatch: server %d, expected %d", stat.Size(), session.Size))
 		return http.StatusConflict, nil, fmt.Errorf("uploaded file size mismatch: server %d, expected %d", stat.Size(), session.Size)
 	}
@@ -912,14 +1013,9 @@ func (s *Service) finalizeContext(ctx context.Context, uploadID string, userID u
 			}
 			return http.StatusConflict, nil, fmt.Errorf("upload is already importing")
 		}
-		if err := db.Model(&session).Updates(map[string]interface{}{
-			"status": models.UploadStatusUploaded,
-			"offset": session.Size,
-		}).Error; err != nil {
+		if err := s.completeReceived(&session); err != nil {
 			return http.StatusInternalServerError, nil, echo.ErrInternalServerError
 		}
-		session.Status = models.UploadStatusUploaded
-		session.Offset = session.Size
 	}
 
 	if err := s.transitionToImporting(&session); err != nil {
@@ -939,6 +1035,13 @@ importFile:
 	}
 
 	if !background.BeginCommit(ctx, "Importing uploaded video") {
+		// Nothing was imported, so release the session. Otherwise a canceled
+		// import could be neither resumed directly nor removed.
+		if err := db.Model(&models.UploadSession{}).
+			Where("id = ? AND status = ?", session.ID, models.UploadStatusImporting).
+			Update("status", models.UploadStatusUploaded).Error; err != nil {
+			log.Printf("[WARNING] failed to release canceled import of upload %s: %v\n", session.TusID, err)
+		}
 		return http.StatusConflict, nil, context.Canceled
 	}
 	status, link, cloned, err := s.Logic.CreateFileContext(ctx, &destinationPath, session.ParentFolderID, session.Name, fileUUID, session.Size, userID, session.ClientUploadUUID)
@@ -1021,12 +1124,23 @@ func (s *Service) EnqueueFinalize(ctx context.Context, uploadID string, userID u
 		s.expireSession(&session)
 		return nil, false, http.StatusGone, errors.New("upload expired")
 	}
+	if err := s.completeReceived(&session); err != nil {
+		return nil, false, http.StatusInternalServerError, errors.New("failed to inspect upload")
+	}
 	if session.Status != models.UploadStatusUploaded && session.Status != models.UploadStatusFailed && session.Status != models.UploadStatusImporting && session.Status != models.UploadStatusDone {
 		return nil, false, http.StatusConflict, errors.New("upload is not complete")
 	}
 	if share, _ := ctx.Value(folderShareContextKey).(*models.FolderShare); share != nil && session.BackgroundJobID == "" {
 		if status, err := s.validateSharedCapacity(db, share, session.Size, session.ClientUploadUUID); err != nil {
 			return nil, false, status, err
+		}
+	}
+	if session.BackgroundJobID == "" {
+		// The upload arrived in time. Keep cleanup away while it waits for a worker.
+		if err := db.Model(&models.UploadSession{}).
+			Where("client_upload_uuid = ? AND user_id = ? AND status IN ?", session.ClientUploadUUID, userID, activeStatuses()).
+			Update("expires_at", time.Now().Add(models.UploadRetention)).Error; err != nil {
+			return nil, false, http.StatusInternalServerError, errors.New("failed to update upload")
 		}
 	}
 	ownerID := session.UserID
@@ -1061,7 +1175,10 @@ func (s *Service) transitionToImporting(session *models.UploadSession) error {
 
 	res := s.db().Model(&models.UploadSession{}).
 		Where("id = ? AND status IN ?", session.ID, []string{models.UploadStatusUploaded, models.UploadStatusFailed}).
-		Update("status", models.UploadStatusImporting)
+		Updates(map[string]interface{}{
+			"status":     models.UploadStatusImporting,
+			"expires_at": time.Now().Add(models.UploadRetention),
+		})
 	if res.Error != nil {
 		return res.Error
 	}
@@ -1087,11 +1204,11 @@ func (s *Service) removeTusFilesForGroup(clientUploadUUID string, userID uint) {
 		return
 	}
 	for _, session := range sessions {
-		if session.StoragePath != "" {
-			_ = os.Remove(session.StoragePath)
+		if path := s.uploadDataPath(&session); path != "" {
+			_ = os.Remove(path)
 		}
-		if session.InfoPath != "" {
-			_ = os.Remove(session.InfoPath)
+		if path := s.uploadInfoPath(&session); path != "" {
+			_ = os.Remove(path)
 		}
 	}
 }

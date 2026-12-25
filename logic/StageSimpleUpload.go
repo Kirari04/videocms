@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"time"
 
 	"ch/kirari04/videocms/models"
 	"github.com/google/uuid"
@@ -57,10 +58,12 @@ func (s *Service) StageSimpleUploadWithID(parentFolderID uint, name string, file
 		_ = os.Remove(tempPath)
 		return http.StatusBadRequest, nil, errors.New("uploaded size mismatch")
 	}
+	expiresAt := time.Now().Add(models.UploadRetention)
 	session := &models.UploadSession{
 		Name: name, UUID: uploadID, ClientUploadUUID: uploadID, Protocol: models.UploadProtocolSimple,
 		Kind: models.UploadKindSingle, Status: models.UploadStatusUploaded, Size: fileSize, Offset: fileSize,
 		QuotaBytes: fileSize, PartCount: 1, StoragePath: tempPath, ParentFolderID: parentFolderID, UserID: userID,
+		ExpiresAt: &expiresAt,
 	}
 	status := http.StatusInternalServerError
 	if err := s.Deps.DB.Transaction(func(tx *gorm.DB) error {
