@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS frontend_build
+FROM --platform=$BUILDPLATFORM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS frontend_build
 
 WORKDIR /app
 
@@ -22,7 +22,7 @@ RUN printf '%s\n' \
 
 RUN bun run generate
 
-FROM --platform=$TARGETPLATFORM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS go_build
+FROM --platform=$TARGETPLATFORM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS go_build
 
 WORKDIR /build
 
